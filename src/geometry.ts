@@ -74,11 +74,19 @@ function affine(
   return [a, b, 0, c, d, 0, tx, ty, 1];
 }
 
+function align(gravity: Gravity, start: string, end: string): number {
+  if (gravity.includes(start)) {
+    return 0;
+  }
+  if (gravity.includes(end)) {
+    return 1;
+  }
+  return 0.5;
+}
+
 // Anchor as a 0..1 fraction, y measured from the top.
 export function anchor(gravity: Gravity = "center"): [number, number] {
-  const x = gravity.includes("left") ? 0 : gravity.includes("right") ? 1 : 0.5;
-  const y = gravity.includes("top") ? 0 : gravity.includes("bottom") ? 1 : 0.5;
-  return [x, y];
+  return [align(gravity, "left", "right"), align(gravity, "top", "bottom")];
 }
 
 function round(size: Size): Size {
@@ -127,50 +135,50 @@ export function computeSize(src: Size, params: ResizeParams): Size {
   return src;
 }
 
+// Centers `inner` inside `outer` according to the gravity anchor.
+function anchoredRect(outer: Size, inner: Size, gravity?: Gravity): Rect {
+  const [alignX, alignY] = anchor(gravity);
+  return {
+    ...inner,
+    left: (outer.width - inner.width) * alignX,
+    top: (outer.height - inner.height) * alignY,
+  };
+}
+
+// `inside` and `outside` change the output size instead of cropping or padding.
+function scaledToBox(source: Size, box: Size, fit: Fit): Size {
+  const ratios = [box.width / source.width, box.height / source.height];
+  const scale = fit === "inside" ? Math.min(...ratios) : Math.max(...ratios);
+  return round({ width: source.width * scale, height: source.height * scale });
+}
+
 export function resizePlan(source: Size, params: ResizeParams): SamplePlan {
   const background = params.background ?? TRANSPARENT;
-  const fit = params.fit ?? "cover";
-  const [alignX, alignY] = anchor(params.position);
-
-  // A single dimension always scales uniformly; so does an unconstrained resize.
-  if (!params.width || !params.height) {
-    return {
-      size: computeSize(source, params),
-      transform: IDENTITY,
-      background,
-    };
-  }
-
   const size = computeSize(source, params);
+  const fit = params.fit ?? "cover";
 
-  if (fit === "fill") {
+  // A single dimension always scales uniformly, as does an unconstrained resize.
+  const uniform = !params.width || !params.height || fit === "fill";
+  if (uniform) {
     return { size, transform: IDENTITY, background };
   }
 
   if (fit === "inside" || fit === "outside") {
-    const ratios = [size.width / source.width, size.height / source.height];
-    const scale = fit === "inside" ? Math.min(...ratios) : Math.max(...ratios);
     return {
-      size: round({
-        width: source.width * scale,
-        height: source.height * scale,
-      }),
+      size: scaledToBox(source, size, fit),
       transform: IDENTITY,
       background,
     };
   }
 
   if (fit === "cover") {
+    // Sample the largest centered region of the source with the target aspect.
     const scale = Math.max(
       size.width / source.width,
       size.height / source.height,
     );
     const crop = { width: size.width / scale, height: size.height / scale };
-    const src: Rect = {
-      ...crop,
-      left: (source.width - crop.width) * alignX,
-      top: (source.height - crop.height) * alignY,
-    };
+    const src = anchoredRect(source, crop, params.position);
     return {
       size,
       transform: place(source, size, src, fullRect(size)),
@@ -178,16 +186,14 @@ export function resizePlan(source: Size, params: ResizeParams): SamplePlan {
     };
   }
 
+  // contain: draw the whole source inside the target and let the rest fall
+  // outside [0, 1], where the shader paints the background.
   const scale = Math.min(
     size.width / source.width,
     size.height / source.height,
   );
   const inner = { width: source.width * scale, height: source.height * scale };
-  const dst: Rect = {
-    ...inner,
-    left: (size.width - inner.width) * alignX,
-    top: (size.height - inner.height) * alignY,
-  };
+  const dst = anchoredRect(size, inner, params.position);
   return {
     size,
     transform: place(source, size, fullRect(source), dst),
