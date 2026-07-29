@@ -1,6 +1,6 @@
 import { GLContext, GLTexture } from "./texture";
 
-// Renders into a texture. Owns the texture it was given.
+// Renders into a texture. The renderer owns both; this is just the binding.
 export class GLFramebuffer {
   readonly gl: GLContext;
   readonly texture: GLTexture;
@@ -31,6 +31,5 @@ export class GLFramebuffer {
 
   dispose() {
     this.gl.deleteFramebuffer(this.handle);
-    this.texture.dispose();
   }
 }

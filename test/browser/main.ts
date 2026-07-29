@@ -475,6 +475,33 @@ test("repeated renders are stable", async () => {
   expectPixel(second, 16, 16, [0, 255, 255, 255]);
 });
 
+test("destroy releases every texture it allocated", async () => {
+  const image = new SharpGPU();
+  const gl = image.renderer.gl;
+
+  // Record every handle the pipeline allocates, including input, overlay and
+  // ping-pong textures.
+  const textures: WebGLTexture[] = [];
+  const createTexture = gl.createTexture.bind(gl);
+  gl.createTexture = () => {
+    const handle = createTexture();
+    textures.push(handle);
+    return handle;
+  };
+
+  await image.loadImage(patternURL());
+  await image
+    .composite([{ input: solidURL(8, 8, "#000000") }])
+    .lut([0, 1])
+    .toImageData();
+
+  assert(textures.length > 0, "no textures were allocated");
+
+  image.destroy();
+  const alive = textures.filter((texture) => gl.isTexture(texture));
+  assertEqual(alive.length, 0, `${alive.length} textures alive after destroy`);
+});
+
 test("toBlob exports an image", async () => {
   const image = await SharpGPU.from(patternURL());
   const blob = await image.toBlob("image/png");

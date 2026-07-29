@@ -12,6 +12,7 @@ export type GLRendererParams = {
 export class GLRenderer {
   readonly gl: GLContext;
   private programs = new Map<GLProgramDefinition, GLProgram>();
+  private textures = new Set<GLTexture>();
   private scratch?: [GLFramebuffer, GLFramebuffer];
   private readback?: WebGLFramebuffer;
 
@@ -63,7 +64,9 @@ export class GLRenderer {
   }
 
   texture(params: Partial<GLTextureParams> = {}) {
-    return new GLTexture(this.gl, params);
+    const texture = new GLTexture(this.gl, params);
+    this.textures.add(texture);
+    return texture;
   }
 
   framebuffer(texture = this.texture()) {
@@ -110,6 +113,11 @@ export class GLRenderer {
       program.dispose();
     }
     this.programs.clear();
+
+    for (const texture of this.textures) {
+      texture.dispose();
+    }
+    this.textures.clear();
 
     this.scratch?.forEach((framebuffer) => framebuffer.dispose());
     this.scratch = undefined;
