@@ -1,36 +1,39 @@
-import { GLRenderer, GLTexture } from "./gl";
-import { clampVec3Min, toVec3, toVec4, Vec3, Vec4 } from "./utils/vector";
+import { GLRenderer } from "./gl";
+import { clampVec3Min, toVec3, toVec4, Vec2, Vec3, Vec4 } from "./utils/vector";
+import { resizePlan, ResizeParams, Size } from "./geometry";
+import { decodeImage, ImageInput } from "./input";
 
-import { COPY } from "./programs";
-import { BaseOperation, CopyOperation } from "./operations/base";
+import {
+  COPY,
+  InputOperation,
+  Operation,
+  ShaderOperation,
+} from "./operations/base";
+import { BLUR } from "./operations/blur";
+import { GAMMA } from "./operations/gamma";
+import { LINEAR } from "./operations/linear";
+import { LUTInput, LUTOperation } from "./operations/lut";
+import { MODULATE, ModulateParams } from "./operations/modulate";
+import { SampleOperation } from "./operations/sample";
 
-import { ColorOperation } from "./operations/color";
-import { Size, ResizeParams, ResizeOperation } from "./operations/resize";
-import { BlurOperation } from "./operations/blur";
-import { ModulateOperation, ModulateParams } from "./operations/modulate";
-import { GammaOperation } from "./operations/gamma";
-import { LinearOperation } from "./operations/linear";
-import { LUTOperation, LUTParams } from "./operations/lut";
-
-type ImageSource = string;
-type LinearInput = number | Vec3 | Vec4;
+export type LinearInput = number | Vec3 | Vec4;
 
 type SharpGPUParams = {
   renderer?: GLRenderer;
-  operations?: BaseOperation[];
+  operations?: Operation[];
 };
 
 export class SharpGPU {
   renderer: GLRenderer;
-  operations: BaseOperation[] = [];
+  operations: Operation[];
 
   constructor(params: SharpGPUParams = {}) {
     this.renderer = params.renderer ?? new GLRenderer();
     this.operations = params.operations ?? [];
   }
 
-  static async from(src: ImageSource) {
-    return new SharpGPU().loadImage(src);
+  static async from(input: ImageInput) {
+    return new SharpGPU().loadImage(input);
   }
 
   get canvas() {
@@ -51,75 +54,71 @@ export class SharpGPU {
     });
   }
 
-  async loadImage(src: ImageSource) {
-    const image = new Image();
-    image.src = src;
-    await image.decode();
+  async loadImage(input: ImageInput) {
+    const image = await decodeImage(input);
 
     const texture = this.renderer.texture({
       width: image.width,
       height: image.height,
       data: image,
-      flipY: true,
     });
 
-    return this.resize(image).copy(texture);
+    return this.addOperation(new InputOperation(texture));
   }
 
-  // Operations
-  addOperation(operation: BaseOperation) {
+  addOperation(operation: Operation) {
     this.operations.push(operation);
     return this;
   }
 
+  // Geometry
   resize(params: ResizeParams) {
-    this.addOperation(new ResizeOperation(params));
-    return this;
+    return this.addOperation(
+      new SampleOperation((src) => resizePlan(src, params)),
+    );
   }
 
-  copy(src: GLTexture) {
-    this.addOperation(new CopyOperation(src));
-    return this;
-  }
-
+  // Effects
   blur(radius: number) {
-    if (radius > 0) {
-      this.addOperation(new BlurOperation({ radius, direction: [1, 0] }));
-      this.addOperation(new BlurOperation({ radius, direction: [0, 1] }));
+    if (radius <= 0) {
+      return this;
     }
-
-    return this;
+    const horizontal: Vec2 = [1, 0];
+    const vertical: Vec2 = [0, 1];
+    this.addOperation(
+      new ShaderOperation(BLUR, { radius, direction: horizontal }),
+    );
+    return this.addOperation(
+      new ShaderOperation(BLUR, { radius, direction: vertical }),
+    );
   }
 
-  modulate(props: ModulateParams) {
-    this.addOperation(new ModulateOperation(props));
-    return this;
-  }
-
-  multiply(multiply: LinearInput) {
-    return this.linear(multiply, 0);
-  }
-
-  add(add: LinearInput) {
-    return this.linear(1, add);
+  // Color
+  modulate(params: ModulateParams) {
+    return this.addOperation(
+      new ShaderOperation(MODULATE, {
+        brightness: params.brightness ?? 1,
+        saturation: params.saturation ?? 1,
+        hue: params.hue ?? 0,
+        lightness: params.lightness ?? 0,
+      }),
+    );
   }
 
   linear(multiply: LinearInput, add: LinearInput = 0) {
-    this.addOperation(
-      new LinearOperation({
+    return this.addOperation(
+      new ShaderOperation(LINEAR, {
         multiply: toVec4(multiply, 1, 1),
         add: toVec4(add, 0, 0),
       }),
     );
-    return this;
   }
 
   gamma(gamma: LinearInput = 2.2, gammaOut: LinearInput = 1) {
     const a = clampVec3Min(toVec3(gamma, 2.2), 0.0001);
     const b = clampVec3Min(toVec3(gammaOut, 1), 0.0001);
     const exponent: Vec3 = [b[0] / a[0], b[1] / a[1], b[2] / a[2]];
-    this.addOperation(new GammaOperation({ exponent }));
-    return this;
+    return this.addOperation(new ShaderOperation(GAMMA, { exponent }));
   }
 
   negate() {
@@ -130,27 +129,20 @@ export class SharpGPU {
     return this.modulate({ saturation: 0 });
   }
 
-  tint(tint: ModulateParams["tint"]) {
-    const multiply = toVec4(tint, 1, 1);
-    return this.linear(multiply, toVec4(0, 0, 0));
+  tint(tint: number | Vec3) {
+    return this.linear(toVec4(tint, 1, 1));
   }
 
-  lut(lut: LUTParams["lut"]) {
-    this.addOperation(new LUTOperation({ lut }));
-    return this;
+  lut(lut: LUTInput) {
+    return this.addOperation(new LUTOperation(lut));
   }
 
-  color(color: Vec4) {
-    this.addOperation(new ColorOperation(color));
-    return this;
-  }
+  // Output
+  private async render() {
+    await Promise.all(this.operations.map((op) => op.prepare?.(this.renderer)));
 
-  // Render
-  private render() {
-    let src = this.renderer.framebuffer();
-    let dst = this.renderer.framebuffer();
+    let [src, dst] = this.renderer.pingpong();
 
-    // Run operations
     for (const operation of this.operations) {
       operation.run({
         renderer: this.renderer,
@@ -158,27 +150,18 @@ export class SharpGPU {
         target: dst,
       });
 
-      // Swap buffers
       [src, dst] = [dst, src];
-
-      // Resize target to source size
       dst.texture.resize(src.texture.width, src.texture.height);
     }
 
-    // Resize canvas
     this.renderer.resize(src.texture.width, src.texture.height);
-
-    // Copy source to canvas
-    this.renderer.program(COPY).draw({
-      source: src.texture,
-    });
+    this.renderer.program(COPY).draw({ source: src.texture });
   }
 
   async toCanvas(target: HTMLCanvasElement) {
-    this.render();
+    await this.render();
 
     const ctx = target.getContext("2d");
-
     if (!ctx) {
       throw new Error("Failed to get 2D context");
     }
@@ -190,10 +173,11 @@ export class SharpGPU {
   }
 
   async toBlob(type?: string, quality?: number): Promise<Blob> {
-    this.render();
+    await this.render();
     return new Promise((resolve, reject) => {
       this.canvas.toBlob(
-        (blob) => (blob ? resolve(blob) : reject()),
+        (blob) =>
+          blob ? resolve(blob) : reject(new Error("Canvas toBlob failed")),
         type,
         quality,
       );

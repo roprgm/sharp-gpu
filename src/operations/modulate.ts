@@ -1,6 +1,11 @@
 import { GLTexture, GLProgramDefinition } from "../gl";
-import { Vec3 } from "../utils/vector";
-import { ProgramOperation, type OperationContext } from "./base";
+
+export type ModulateParams = {
+  brightness?: number;
+  saturation?: number;
+  lightness?: number;
+  hue?: number;
+};
 
 export type ModulateUniforms = {
   source: GLTexture;
@@ -8,10 +13,9 @@ export type ModulateUniforms = {
   saturation: number;
   hue: number;
   lightness: number;
-  tint: [number, number, number];
 };
 
-const modulateProgram: GLProgramDefinition<ModulateUniforms> = {
+export const MODULATE: GLProgramDefinition<ModulateUniforms> = {
   frag: /* glsl */ `
     precision mediump float;
     uniform sampler2D source;
@@ -19,7 +23,6 @@ const modulateProgram: GLProgramDefinition<ModulateUniforms> = {
     uniform float saturation;
     uniform float hue;
     uniform float lightness;
-    uniform vec3 tint;
     varying vec2 uv;
 
     vec3 rgb2hsl(vec3 c) {
@@ -78,9 +81,7 @@ const modulateProgram: GLProgramDefinition<ModulateUniforms> = {
       hsl.y *= saturation;
       hsl.z = clamp(hsl.z + lightness, 0.0, 1.0);
 
-      vec3 rgb = hsl2rgb(hsl);
-      rgb *= brightness;
-      rgb *= tint;
+      vec3 rgb = hsl2rgb(hsl) * brightness;
 
       gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), color.a);
     }
@@ -91,38 +92,5 @@ const modulateProgram: GLProgramDefinition<ModulateUniforms> = {
     saturation: (props) => props.saturation,
     hue: (props) => props.hue,
     lightness: (props) => props.lightness,
-    tint: (props) => props.tint,
   },
 };
-
-export type ModulateParams = {
-  brightness?: number;
-  saturation?: number;
-  lightness?: number;
-  hue?: number;
-  tint?: Vec3;
-};
-
-export class ModulateOperation extends ProgramOperation<ModulateUniforms> {
-  params: ModulateParams;
-
-  constructor(params: ModulateParams = {}) {
-    super(modulateProgram);
-    this.params = params;
-  }
-
-  getProps(ctx: OperationContext): ModulateUniforms {
-    if (!ctx.source) {
-      throw new Error("Source texture is required");
-    }
-
-    return {
-      source: ctx.source,
-      brightness: this.params.brightness ?? 1,
-      saturation: this.params.saturation ?? 1,
-      hue: this.params.hue ?? 0,
-      lightness: this.params.lightness ?? 0,
-      tint: this.params.tint ?? [1, 1, 1],
-    };
-  }
-}
