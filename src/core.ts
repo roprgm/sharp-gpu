@@ -15,6 +15,7 @@ import {
   Size,
 } from "./geometry";
 import { decodeImage, ImageInput } from "./input";
+import { toImageData } from "./output";
 
 import {
   COPY,
@@ -23,6 +24,7 @@ import {
   ShaderOperation,
 } from "./operations/base";
 import { BLUR } from "./operations/blur";
+import { CompositeOperation, CompositeParams } from "./operations/composite";
 import {
   Channel,
   CHANNEL_MASKS,
@@ -56,6 +58,7 @@ type SharpGPUParams = {
 export class SharpGPU {
   renderer: GLRenderer;
   operations: Operation[];
+  private source?: Size;
 
   constructor(params: SharpGPUParams = {}) {
     this.renderer = params.renderer ?? new GLRenderer();
@@ -70,18 +73,22 @@ export class SharpGPU {
     return this.renderer.canvas;
   }
 
-  get size(): Size {
-    return {
-      width: this.canvas.width,
-      height: this.canvas.height,
-    };
+  // Describes the loaded image, like sharp's metadata(); pending operations do
+  // not change it.
+  metadata(): Size {
+    if (!this.source) {
+      throw new Error("No image loaded");
+    }
+    return this.source;
   }
 
   clone() {
-    return new SharpGPU({
+    const clone = new SharpGPU({
       renderer: this.renderer,
       operations: [...this.operations],
     });
+    clone.source = this.source;
+    return clone;
   }
 
   async loadImage(input: ImageInput) {
@@ -93,6 +100,7 @@ export class SharpGPU {
       data: image,
     });
 
+    this.source = { width: image.width, height: image.height };
     return this.addOperation(new InputOperation(texture));
   }
 
@@ -266,6 +274,14 @@ export class SharpGPU {
     return this.linear([1, 1, 1, 0], [0, 0, 0, 1]);
   }
 
+  // Composition
+  composite(overlays: CompositeParams[]) {
+    for (const overlay of overlays) {
+      this.addOperation(new CompositeOperation(overlay));
+    }
+    return this;
+  }
+
   // Output
   private async render() {
     await Promise.all(this.operations.map((op) => op.prepare?.(this.renderer)));
@@ -285,20 +301,27 @@ export class SharpGPU {
 
     this.renderer.resize(src.texture.width, src.texture.height);
     this.renderer.program(COPY).draw({ source: src.texture });
+
+    return src.texture;
   }
 
   async toCanvas(target: HTMLCanvasElement) {
-    await this.render();
+    const texture = await this.render();
 
     const ctx = target.getContext("2d");
     if (!ctx) {
       throw new Error("Failed to get 2D context");
     }
 
-    target.width = this.size.width;
-    target.height = this.size.height;
+    target.width = texture.width;
+    target.height = texture.height;
     ctx.drawImage(this.canvas, 0, 0, target.width, target.height);
     return this;
+  }
+
+  async toImageData(): Promise<ImageData> {
+    const texture = await this.render();
+    return toImageData(this.renderer.readPixels(texture), texture);
   }
 
   async toBlob(type?: string, quality?: number): Promise<Blob> {

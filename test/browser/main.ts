@@ -6,6 +6,7 @@ import {
   patternURL,
   renderToImageData,
   run,
+  solidURL,
   test,
 } from "./harness";
 
@@ -357,6 +358,102 @@ test("normalize stretches a low-contrast image", async () => {
     data.data[floor] < 40,
     `expected the black floor to drop, got ${data.data[floor]}`,
   );
+});
+
+test("composite places an overlay by gravity", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.composite([
+      { input: solidURL(16, 16, "#000000"), gravity: "top-left" },
+    ]),
+  );
+
+  expectPixel(data, 8, 8, [0, 0, 0, 255]);
+  expectPixel(data, 48, 48, WHITE);
+});
+
+test("composite places an overlay at top/left", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.composite([{ input: solidURL(8, 8, "#000000"), left: 40, top: 40 }]),
+  );
+
+  expectPixel(data, 44, 44, [0, 0, 0, 255]);
+  expectPixel(data, 8, 8, RED);
+});
+
+test("composite multiply darkens the base", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.composite([
+      { input: solidURL(64, 64, "#808080"), blend: "multiply" },
+    ]),
+  );
+
+  // White * 0.5 stays mid grey; red keeps only its red channel halved.
+  expectPixel(data, 48, 48, [128, 128, 128, 255], 4);
+  expectPixel(data, 16, 16, [128, 0, 0, 255], 4);
+});
+
+test("composite screen brightens the base", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.composite([{ input: solidURL(64, 64, "#808080"), blend: "screen" }]),
+  );
+
+  expectPixel(data, 16, 16, [255, 128, 128, 255], 4);
+});
+
+test("composite stacks multiple overlays", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.composite([
+      { input: solidURL(32, 32, "#000000"), gravity: "top-left" },
+      { input: solidURL(16, 16, "#00ff00"), gravity: "top-left" },
+    ]),
+  );
+
+  expectPixel(data, 8, 8, GREEN);
+  expectPixel(data, 24, 24, [0, 0, 0, 255]);
+});
+
+test("metadata reports the loaded size", async () => {
+  const image = await SharpGPU.from(patternURL(48, 24));
+  const meta = image.metadata();
+  assertEqual(meta.width, 48, "width");
+  assertEqual(meta.height, 24, "height");
+
+  // Pending operations do not change it, matching sharp.
+  image.resize({ width: 12 });
+  assertEqual(image.metadata().width, 48, "width after resize");
+});
+
+test("toImageData returns top-down rows", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await image.toImageData();
+
+  assertEqual(data.width, 64, "width");
+  assertEqual(data.height, 64, "height");
+  expectPixel(data, 16, 16, RED);
+  expectPixel(data, 48, 48, WHITE);
+});
+
+test("accepts a Blob as input", async () => {
+  const source = await SharpGPU.from(patternURL());
+  const blob = await source.toBlob("image/png");
+  const data = await renderToImageData(await SharpGPU.from(blob));
+
+  expectPixel(data, 16, 16, RED);
+  expectPixel(data, 48, 48, WHITE);
+});
+
+test("accepts ImageData as input", async () => {
+  const source = await SharpGPU.from(patternURL());
+  const imageData = await source.toImageData();
+  const data = await renderToImageData(await SharpGPU.from(imageData));
+
+  expectPixel(data, 16, 16, RED);
+  expectPixel(data, 48, 48, WHITE);
 });
 
 test("clone isolates operations", async () => {

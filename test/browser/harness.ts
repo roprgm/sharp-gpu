@@ -79,6 +79,20 @@ export function patternURL(width = 64, height = 64): string {
   return canvas.toDataURL();
 }
 
+export function solidURL(width: number, height: number, color: string): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Failed to get 2D context");
+  }
+
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, width, height);
+  return canvas.toDataURL();
+}
+
 export async function run() {
   const results: string[] = [];
   let failed = 0;
