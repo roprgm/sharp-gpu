@@ -1,6 +1,18 @@
 import { GLRenderer } from "./gl";
 import { clampVec3Min, toVec3, toVec4, Vec2, Vec3, Vec4 } from "./utils/vector";
-import { resizePlan, ResizeParams, Size } from "./geometry";
+import {
+  extendPlan,
+  ExtendParams,
+  extractPlan,
+  flipPlan,
+  flopPlan,
+  Rect,
+  resizePlan,
+  ResizeParams,
+  rotatePlan,
+  SamplePlan,
+  Size,
+} from "./geometry";
 import { decodeImage, ImageInput } from "./input";
 
 import {
@@ -73,9 +85,31 @@ export class SharpGPU {
 
   // Geometry
   resize(params: ResizeParams) {
-    return this.addOperation(
-      new SampleOperation((src) => resizePlan(src, params)),
-    );
+    return this.sample((src) => resizePlan(src, params));
+  }
+
+  extract(rect: Rect) {
+    return this.sample((src) => extractPlan(src, rect));
+  }
+
+  extend(params: ExtendParams) {
+    return this.sample((src) => extendPlan(src, params));
+  }
+
+  flip() {
+    return this.sample(flipPlan);
+  }
+
+  flop() {
+    return this.sample(flopPlan);
+  }
+
+  rotate(degrees: number, background?: Vec4) {
+    return this.sample((src) => rotatePlan(src, degrees, background));
+  }
+
+  private sample(plan: (source: Size) => SamplePlan) {
+    return this.addOperation(new SampleOperation(plan));
   }
 
   // Effects

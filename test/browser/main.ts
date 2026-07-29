@@ -44,6 +44,107 @@ test("resize to explicit dimensions", async () => {
   assertEqual(data.height, 40, "height");
 });
 
+test("resize cover crops the longer axis", async () => {
+  const image = await SharpGPU.from(patternURL(64, 32));
+  const data = await renderToImageData(image.resize({ width: 32, height: 32 }));
+
+  assertEqual(data.width, 32, "width");
+  assertEqual(data.height, 32, "height");
+  expectPixel(data, 8, 8, RED);
+  expectPixel(data, 24, 24, WHITE);
+});
+
+test("resize contain pads with the background", async () => {
+  const image = await SharpGPU.from(patternURL(64, 32));
+  const data = await renderToImageData(
+    image.resize({
+      width: 64,
+      height: 64,
+      fit: "contain",
+      background: [0, 0, 0, 1],
+    }),
+  );
+
+  assertEqual(data.height, 64, "height");
+  expectPixel(data, 32, 4, [0, 0, 0, 255]);
+  expectPixel(data, 32, 60, [0, 0, 0, 255]);
+  expectPixel(data, 16, 24, RED);
+});
+
+test("resize inside keeps the aspect ratio without padding", async () => {
+  const image = await SharpGPU.from(patternURL(64, 32));
+  const data = await renderToImageData(
+    image.resize({ width: 64, height: 64, fit: "inside" }),
+  );
+
+  assertEqual(data.width, 64, "width");
+  assertEqual(data.height, 32, "height");
+});
+
+test("extract crops a region", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.extract({ left: 32, top: 0, width: 32, height: 32 }),
+  );
+
+  assertEqual(data.width, 32, "width");
+  assertEqual(data.height, 32, "height");
+  expectPixel(data, 16, 16, GREEN);
+});
+
+test("extend pads with the background", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.extend({ left: 10, top: 20, background: [0, 0, 0, 1] }),
+  );
+
+  assertEqual(data.width, 74, "width");
+  assertEqual(data.height, 84, "height");
+  expectPixel(data, 2, 2, [0, 0, 0, 255]);
+  // The original top-left corner now sits at (10, 20).
+  expectPixel(data, 20, 30, RED);
+});
+
+test("flip mirrors vertically", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(image.flip());
+  expectPixel(data, 16, 16, BLUE);
+  expectPixel(data, 48, 48, GREEN);
+});
+
+test("flop mirrors horizontally", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(image.flop());
+  expectPixel(data, 16, 16, GREEN);
+  expectPixel(data, 48, 48, BLUE);
+});
+
+test("rotate 90 turns clockwise", async () => {
+  const image = await SharpGPU.from(patternURL(64, 32));
+  const data = await renderToImageData(image.rotate(90));
+
+  assertEqual(data.width, 32, "width");
+  assertEqual(data.height, 64, "height");
+  // Red was top-left, so it lands top-right.
+  expectPixel(data, 24, 16, RED);
+  expectPixel(data, 8, 16, BLUE);
+});
+
+test("rotate 180 flips both axes", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(image.rotate(180));
+  expectPixel(data, 16, 16, WHITE);
+  expectPixel(data, 48, 48, RED);
+});
+
+test("rotate 45 grows the canvas and fills corners", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(image.rotate(45, [0, 0, 0, 1]));
+
+  assertEqual(data.width, 91, "width");
+  expectPixel(data, 2, 2, [0, 0, 0, 255]);
+});
+
 test("blur mixes colors across edges", async () => {
   const image = await SharpGPU.from(patternURL());
   const data = await renderToImageData(image.blur(4));
