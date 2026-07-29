@@ -218,6 +218,147 @@ test("lut identity keeps colors", async () => {
   expectPixel(data, 16, 16, RED, 10);
 });
 
+test("convolve with an identity kernel keeps the image", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.convolve({
+      width: 3,
+      height: 3,
+      kernel: [0, 0, 0, 0, 1, 0, 0, 0, 0],
+    }),
+  );
+  expectPixel(data, 16, 16, RED);
+  expectPixel(data, 48, 48, WHITE);
+});
+
+test("convolve with a box kernel blurs edges", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.convolve({
+      width: 3,
+      height: 3,
+      kernel: new Array(9).fill(1),
+    }),
+  );
+  // Quadrant interiors are untouched; the boundary mixes red and green.
+  expectPixel(data, 8, 8, RED);
+  expectPixel(data, 31, 16, [170, 85, 0, 255], 20);
+});
+
+test("convolve honors offset", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.convolve({
+      width: 1,
+      height: 1,
+      kernel: [0],
+      scale: 1,
+      offset: 0.5,
+    }),
+  );
+  expectPixel(data, 16, 16, [128, 128, 128, 255]);
+});
+
+test("sharpen keeps flat areas unchanged", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(image.sharpen(1));
+  expectPixel(data, 8, 8, RED);
+  expectPixel(data, 40, 40, WHITE);
+});
+
+test("median removes single-pixel noise", async () => {
+  const canvas = document.createElement("canvas");
+  canvas.width = 16;
+  canvas.height = 16;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 16, 16);
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(8, 8, 1, 1);
+
+  const image = await SharpGPU.from(canvas.toDataURL());
+  const noisy = await renderToImageData(image.clone());
+  const filtered = await renderToImageData(image.median());
+
+  expectPixel(noisy, 8, 8, [0, 0, 0, 255]);
+  expectPixel(filtered, 8, 8, WHITE);
+  expectPixel(filtered, 2, 2, WHITE);
+});
+
+test("threshold splits on luminance", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(image.threshold(0.5));
+  // Red luma is 0.21, white is 1.
+  expectPixel(data, 16, 16, [0, 0, 0, 255]);
+  expectPixel(data, 48, 48, WHITE);
+});
+
+test("threshold per channel keeps channels independent", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.threshold(0.5, { grayscale: false }),
+  );
+  expectPixel(data, 16, 16, RED);
+});
+
+test("recomb swaps channels", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.recomb([
+      [0, 1, 0],
+      [0, 0, 1],
+      [1, 0, 0],
+    ]),
+  );
+  // Output red takes green and output blue takes red, so red rotates to blue
+  // and green rotates to red.
+  expectPixel(data, 16, 16, BLUE);
+  expectPixel(data, 48, 16, RED);
+});
+
+test("grayscale uses luma weights", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(image.grayscale());
+  expectPixel(data, 16, 16, [54, 54, 54, 255], 3);
+  expectPixel(data, 48, 16, [182, 182, 182, 255], 3);
+});
+
+test("extractChannel isolates one channel", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(image.extractChannel("green"));
+  expectPixel(data, 16, 16, [0, 0, 0, 255]);
+  expectPixel(data, 48, 16, WHITE);
+});
+
+test("flatten composites over a background", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.extend({ left: 10, background: [0, 0, 0, 0] }).flatten([1, 0, 0, 1]),
+  );
+  expectPixel(data, 2, 32, RED);
+});
+
+test("removeAlpha makes the image opaque", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(
+    image.extend({ left: 10, background: [0, 0, 0, 0] }).removeAlpha(),
+  );
+  expectPixel(data, 2, 32, [0, 0, 0, 255]);
+});
+
+test("normalize stretches a low-contrast image", async () => {
+  const image = await SharpGPU.from(patternURL());
+  const data = await renderToImageData(image.linear(0.5, 0.25).normalize());
+  // The compressed 0.25..0.75 range is pushed back out to 0..1: the brightest
+  // pixel returns to white and the raised black floor drops back down.
+  expectPixel(data, 48, 48, WHITE, 12);
+  const floor = (48 * 64 + 16) * 4;
+  assert(
+    data.data[floor] < 40,
+    `expected the black floor to drop, got ${data.data[floor]}`,
+  );
+});
+
 test("clone isolates operations", async () => {
   const base = await SharpGPU.from(patternURL());
   const negated = await renderToImageData(base.clone().negate());

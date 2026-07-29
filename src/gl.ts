@@ -162,23 +162,6 @@ export class GLFramebuffer {
     this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
   }
 
-  readPixels(): Uint8ClampedArray {
-    const { width, height } = this.texture;
-    const pixels = new Uint8ClampedArray(width * height * 4);
-    this.use(() => {
-      this.gl.readPixels(
-        0,
-        0,
-        width,
-        height,
-        this.gl.RGBA,
-        this.gl.UNSIGNED_BYTE,
-        new Uint8Array(pixels.buffer),
-      );
-    });
-    return pixels;
-  }
-
   dispose() {
     this.gl.deleteFramebuffer(this.handle);
     this.texture.dispose();
@@ -206,6 +189,7 @@ export type GLProgramDefinition<Props extends {} = {}> = {
 
 type GLProgramUniform<Props> = {
   location: WebGLUniformLocation;
+  type: number;
   value: GLUniformValue | ((props: Props) => GLUniformValue);
 };
 
@@ -247,13 +231,33 @@ export class GLProgram<Props extends {} = {}> {
     this.handle = this.buildProgram(gl, VERT, definition.frag);
     this.position = gl.getAttribLocation(this.handle, "position");
 
+    const declared = this.declaredTypes();
+
     for (const [name, value] of Object.entries(definition.uniforms ?? {})) {
       const location = gl.getUniformLocation(this.handle, name);
-      if (!location) {
+      const type = declared.get(name);
+      if (!location || type === undefined) {
         throw new Error(`Uniform not found: ${name}`);
       }
-      this.uniforms.push({ location, value });
+      this.uniforms.push({ location, type, value });
     }
+  }
+
+  // The shader is the source of truth for how each uniform must be written;
+  // a JS array alone cannot tell a mat3 from a float[9].
+  private declaredTypes() {
+    const gl = this.gl;
+    const count = gl.getProgramParameter(this.handle, gl.ACTIVE_UNIFORMS);
+    const types = new Map<string, number>();
+
+    for (let i = 0; i < count; i++) {
+      const info = gl.getActiveUniform(this.handle, i);
+      if (info) {
+        types.set(info.name.replace("[0]", ""), info.type);
+      }
+    }
+
+    return types;
   }
 
   private compileShader(gl: GLContext, type: number, source: string) {
@@ -294,7 +298,11 @@ export class GLProgram<Props extends {} = {}> {
     return program;
   }
 
-  private writeUniform(location: WebGLUniformLocation, value: GLUniformValue) {
+  private writeUniform(
+    location: WebGLUniformLocation,
+    type: number,
+    value: GLUniformValue,
+  ) {
     const gl = this.gl;
 
     if (typeof value === "number") {
@@ -312,21 +320,21 @@ export class GLProgram<Props extends {} = {}> {
         ? value
         : new Float32Array(value as readonly number[]);
 
-    switch (array.length) {
-      case 1:
+    switch (type) {
+      case gl.FLOAT:
         return gl.uniform1fv(location, array);
-      case 2:
+      case gl.FLOAT_VEC2:
         return gl.uniform2fv(location, array);
-      case 3:
+      case gl.FLOAT_VEC3:
         return gl.uniform3fv(location, array);
-      case 4:
+      case gl.FLOAT_VEC4:
         return gl.uniform4fv(location, array);
-      case 9:
+      case gl.FLOAT_MAT3:
         return gl.uniformMatrix3fv(location, false, array);
-      case 16:
+      case gl.FLOAT_MAT4:
         return gl.uniformMatrix4fv(location, false, array);
       default:
-        throw new Error(`Unsupported uniform array length: ${array.length}`);
+        throw new Error(`Unsupported uniform type: ${type}`);
     }
   }
 
@@ -345,7 +353,7 @@ export class GLProgram<Props extends {} = {}> {
         continue;
       }
 
-      this.writeUniform(uniform.location, value);
+      this.writeUniform(uniform.location, uniform.type, value);
     }
   }
 
@@ -376,6 +384,7 @@ export class GLRenderer {
   gl: GLContext;
   private programs = new Map<GLProgramDefinition, GLProgram>();
   private scratch?: [GLFramebuffer, GLFramebuffer];
+  private readback?: WebGLFramebuffer;
 
   constructor(params: GLRendererParams = {}) {
     const canvas = params.canvas ?? document.createElement("canvas");
@@ -442,6 +451,35 @@ export class GLRenderer {
     return this.scratch;
   }
 
+  // Bottom-up RGBA rows, as WebGL stores them. Stalls the GPU pipeline.
+  readPixels(texture: GLTexture): Uint8ClampedArray {
+    const gl = this.gl;
+    const { width, height } = texture;
+    const pixels = new Uint8ClampedArray(width * height * 4);
+
+    this.readback ??= gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.readback);
+    gl.framebufferTexture2D(
+      gl.FRAMEBUFFER,
+      gl.COLOR_ATTACHMENT0,
+      gl.TEXTURE_2D,
+      texture.handle,
+      0,
+    );
+    gl.readPixels(
+      0,
+      0,
+      width,
+      height,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array(pixels.buffer),
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    return pixels;
+  }
+
   dispose() {
     for (const program of this.programs.values()) {
       program.dispose();
@@ -449,5 +487,10 @@ export class GLRenderer {
     this.programs.clear();
     this.scratch?.forEach((framebuffer) => framebuffer.dispose());
     this.scratch = undefined;
+
+    if (this.readback) {
+      this.gl.deleteFramebuffer(this.readback);
+      this.readback = undefined;
+    }
   }
 }

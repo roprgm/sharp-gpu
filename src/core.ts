@@ -6,6 +6,7 @@ import {
   extractPlan,
   flipPlan,
   flopPlan,
+  Mat3,
   Rect,
   resizePlan,
   ResizeParams,
@@ -22,10 +23,27 @@ import {
   ShaderOperation,
 } from "./operations/base";
 import { BLUR } from "./operations/blur";
+import {
+  Channel,
+  CHANNEL_MASKS,
+  EXTRACT_CHANNEL,
+  FLATTEN,
+  LUMA,
+  RECOMB,
+  THRESHOLD,
+} from "./operations/color";
+import {
+  CONVOLVE,
+  ConvolveParams,
+  kernelScale,
+  padKernel,
+} from "./operations/convolve";
 import { GAMMA } from "./operations/gamma";
 import { LINEAR } from "./operations/linear";
 import { LUTInput, LUTOperation } from "./operations/lut";
+import { MEDIAN } from "./operations/median";
 import { MODULATE, ModulateParams } from "./operations/modulate";
+import { NormalizeOperation } from "./operations/normalize";
 import { SampleOperation } from "./operations/sample";
 
 export type LinearInput = number | Vec3 | Vec4;
@@ -113,6 +131,30 @@ export class SharpGPU {
   }
 
   // Effects
+  convolve(params: ConvolveParams) {
+    return this.addOperation(
+      new ShaderOperation(CONVOLVE, {
+        kernel: padKernel(params),
+        shape: [params.width, params.height] as Vec2,
+        scale: kernelScale(params),
+        offset: params.offset ?? 0,
+      }),
+    );
+  }
+
+  sharpen(amount = 1) {
+    return this.convolve({
+      width: 3,
+      height: 3,
+      kernel: [0, -amount, 0, -amount, 1 + 4 * amount, -amount, 0, -amount, 0],
+      scale: 1,
+    });
+  }
+
+  median() {
+    return this.addOperation(new ShaderOperation(MEDIAN, {}));
+  }
+
   blur(radius: number) {
     if (radius <= 0) {
       return this;
@@ -159,16 +201,69 @@ export class SharpGPU {
     return this.linear([-1, -1, -1, 1], [1, 1, 1, 0]);
   }
 
+  // Row-major rows, as sharp takes them.
+  recomb(matrix: [Vec3, Vec3, Vec3]) {
+    const [r, g, b] = matrix;
+    const columns: Mat3 = [
+      r[0],
+      g[0],
+      b[0],
+      r[1],
+      g[1],
+      b[1],
+      r[2],
+      g[2],
+      b[2],
+    ];
+    return this.addOperation(new ShaderOperation(RECOMB, { matrix: columns }));
+  }
+
   grayscale() {
-    return this.modulate({ saturation: 0 });
+    return this.addOperation(new ShaderOperation(RECOMB, { matrix: LUMA }));
+  }
+
+  greyscale() {
+    return this.grayscale();
+  }
+
+  threshold(threshold = 0.5, options: { grayscale?: boolean } = {}) {
+    return this.addOperation(
+      new ShaderOperation(THRESHOLD, {
+        threshold,
+        perChannel: options.grayscale === false,
+      }),
+    );
   }
 
   tint(tint: number | Vec3) {
     return this.linear(toVec4(tint, 1, 1));
   }
 
+  normalize() {
+    return this.addOperation(new NormalizeOperation());
+  }
+
+  normalise() {
+    return this.normalize();
+  }
+
   lut(lut: LUTInput) {
     return this.addOperation(new LUTOperation(lut));
+  }
+
+  // Channels
+  extractChannel(channel: Channel) {
+    return this.addOperation(
+      new ShaderOperation(EXTRACT_CHANNEL, { mask: CHANNEL_MASKS[channel] }),
+    );
+  }
+
+  flatten(background: Vec4 = [0, 0, 0, 1]) {
+    return this.addOperation(new ShaderOperation(FLATTEN, { background }));
+  }
+
+  removeAlpha() {
+    return this.linear([1, 1, 1, 0], [0, 0, 0, 1]);
   }
 
   // Output
