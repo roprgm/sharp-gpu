@@ -5,47 +5,61 @@ import {
   GLFramebuffer,
 } from "../gl";
 
-import { COPY } from "../programs";
-
 export type OperationContext = {
   renderer: GLRenderer;
-  source?: GLTexture;
+  source: GLTexture;
   target: GLFramebuffer;
 };
 
-export abstract class BaseOperation {
+export abstract class Operation {
+  // Async work (decoding, uploads) happens here so run() can stay synchronous.
+  prepare?(renderer: GLRenderer): Promise<void>;
   abstract run(ctx: OperationContext): void;
 }
 
-export class ProgramOperation<Props extends {} = {}> extends BaseOperation {
-  definition: GLProgramDefinition<Props>;
-
-  constructor(definition: GLProgramDefinition<Props>) {
+// Draws a full-screen program into the target. The previous pipeline texture
+// is bound as `source` unless the params provide their own.
+export class ShaderOperation<Params extends {}> extends Operation {
+  constructor(
+    readonly definition: GLProgramDefinition<Params & { source: GLTexture }>,
+    readonly params: Params,
+  ) {
     super();
-    this.definition = definition;
-  }
-
-  getProps(_ctx: OperationContext): Props {
-    return {} as Props;
   }
 
   run(ctx: OperationContext) {
     const program = ctx.renderer.program(this.definition);
     ctx.target.use(() => {
-      program.draw(this.getProps(ctx));
+      program.draw({ source: ctx.source, ...this.params });
     });
   }
 }
 
-export class CopyOperation extends ProgramOperation<{ source: GLTexture }> {
-  source: GLTexture;
-
-  constructor(source: GLTexture) {
-    super(COPY);
-    this.source = source;
+// Seeds the pipeline: sizes the target to the input texture and copies it.
+export class InputOperation extends Operation {
+  constructor(private readonly texture: GLTexture) {
+    super();
   }
 
-  getProps() {
-    return { source: this.source };
+  run(ctx: OperationContext) {
+    ctx.target.texture.resize(this.texture.width, this.texture.height);
+    ctx.target.use(() => {
+      ctx.renderer.program(COPY).draw({ source: this.texture });
+    });
   }
 }
+
+export const COPY: GLProgramDefinition<{ source: GLTexture }> = {
+  frag: /* glsl */ `
+    precision mediump float;
+    uniform sampler2D source;
+    varying vec2 uv;
+
+    void main() {
+      gl_FragColor = texture2D(source, uv);
+    }
+  `,
+  uniforms: {
+    source: (props) => props.source,
+  },
+};

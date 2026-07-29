@@ -1,3 +1,4 @@
+export type Vec2 = [number, number];
 export type Vec3 = [number, number, number];
 export type Vec4 = [number, number, number, number];
 
@@ -6,11 +7,7 @@ export function toVec3(
   fallback: number,
 ): Vec3 {
   if (Array.isArray(value)) {
-    return [
-      value[0] ?? fallback,
-      value[1] ?? fallback,
-      value[2] ?? fallback,
-    ];
+    return [value[0] ?? fallback, value[1] ?? fallback, value[2] ?? fallback];
   }
 
   if (typeof value === "number") {
@@ -27,12 +24,7 @@ export function toVec4(
 ): Vec4 {
   if (Array.isArray(value)) {
     const [x, y, z, w] = value;
-    return [
-      x ?? fallback,
-      y ?? fallback,
-      z ?? fallback,
-      w ?? fallbackAlpha,
-    ];
+    return [x ?? fallback, y ?? fallback, z ?? fallback, w ?? fallbackAlpha];
   }
 
   if (typeof value === "number") {

@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "browser-tests",
+      "runtimeExecutable": "bunx",
+      "runtimeArgs": ["vite", "test/browser", "--port", "5183", "--strictPort"],
+      "port": 5183
+    },
+    {
+      "name": "example",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": ["run", "dev:example"],
+      "port": 5173
+    }
+  ]
+}
