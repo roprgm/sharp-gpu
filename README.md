@@ -86,18 +86,7 @@ await image
 const blob = await image.blur(5).grayscale().toBlob("image/png");
 ```
 
-JPEG has no alpha channel. With the default renderer, `toBlob("image/jpeg")` composites translucent pixels over black, as the browser does when exporting a canvas. This can make translucent areas look darker. Fully opaque images are unaffected.
-
-Use PNG or WebP (where supported) to keep transparency. For a different JPEG background, draw the result over your chosen background on a separate 2D canvas before encoding it.
-
-To ignore transparency, set alpha to 1 on a clone. This can reveal colors in fully transparent pixels.
-
-```typescript
-const jpeg = await image
-  .clone()
-  .linear([1, 1, 1, 0], [0, 0, 0, 1])
-  .toBlob("image/jpeg");
-```
+By default, `toBlob("image/jpeg")` now blends translucent pixels over black, so they may look darker than before. Opaque images are unchanged. Use PNG or WebP (where supported) to keep transparency.
 
 ### Available Operations
 
@@ -152,7 +141,7 @@ bun run dev
 # Type checking
 bun run typecheck
 
-# Run the WebGL export test (install Chromium once)
+# Run the WebGL export tests (install Chromium once)
 bunx playwright install chromium --only-shell
 bun test
 

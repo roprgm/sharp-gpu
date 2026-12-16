@@ -1,64 +1,89 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
-import { chromium } from "playwright";
+import { type Browser, chromium, type JSHandle } from "playwright";
 
 type Fixture = typeof import("./transparent-exports");
 
-function expectLossyRgb(actual: number[], native: number[], label: string) {
-  for (const channel of [0, 1, 2]) {
-    const delta = Math.abs(actual[channel] - native[channel]);
-    expect(delta, `${label}, channel ${channel}`).toBeLessThanOrEqual(3);
-  }
-}
+let browser: Browser;
+let fixture: JSHandle<Fixture>;
 
-test("canvas, PNG, JPEG and WebP exports handle transparency", async () => {
-  const build = await Bun.build({
+beforeAll(async () => {
+  const { success, outputs, logs } = await Bun.build({
     entrypoints: [join(import.meta.dir, "transparent-exports.ts")],
     target: "browser",
   });
-  if (!build.success || !build.outputs[0]) {
-    throw new AggregateError(build.logs, "Failed to bundle the WebGL test");
+  if (!success || !outputs[0]) {
+    throw new AggregateError(logs, "Failed to bundle the WebGL tests");
   }
 
-  const script = Buffer.from(await build.outputs[0].arrayBuffer());
-  const scriptUrl = `data:text/javascript;base64,${script.toString("base64")}`;
-  const browser = await chromium.launch({
+  browser = await chromium.launch({
     args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
   });
-  try {
-    const page = await browser.newPage();
-    const result = await page.evaluate(async (url) => {
-      const fixture: Fixture = await import(url);
-      return fixture.checkExports();
-    }, scriptUrl);
+  const page = await browser.newPage();
+  const script = Buffer.from(await outputs[0].arrayBuffer());
+  const url = `data:text/javascript;base64,${script.toString("base64")}`;
+  fixture = await page.evaluateHandle(
+    (url): Promise<Fixture> => import(url),
+    url,
+  );
+}, 30_000);
 
-    const translucent = [64, 100, 32, 128];
-    const original = [translucent, [64, 100, 32, 255]];
-    const half = [[64, 100, 32, 64], translucent];
-    expect(result.unchanged.canvas).toEqual(original);
-    expect(result.unchanged.png).toEqual({
-      type: "image/png",
-      pixels: original,
-    });
-    expect(result.halfAlpha.canvas).toEqual(half);
-    expect(result.halfAlpha.png).toEqual({ type: "image/png", pixels: half });
+afterAll(() => browser?.close());
 
-    for (const [type, { native, actual }, alpha] of [
-      ["image/jpeg", result.jpeg, 255],
-      ["image/webp", result.webp, 128],
-    ] as const) {
-      expect(native.type).toBe(type);
-      expect(actual.type).toBe(type);
-      expect(native.pixels.map((pixel) => pixel[3])).toEqual([alpha, 255]);
-      expect(actual.pixels.map((pixel) => pixel[3])).toEqual([alpha, 255]);
-      for (const [i, pixel] of actual.pixels.entries()) {
-        expectLossyRgb(pixel, native.pixels[i], `${type} block ${i}`);
-      }
+const translucent = [64, 100, 32, 128];
+for (const { scale, pixels } of [
+  { scale: 1, pixels: [translucent, [64, 100, 32, 255]] },
+  { scale: 0.5, pixels: [[64, 100, 32, 64], translucent] },
+]) {
+  test(`toCanvas preserves RGB at alpha scale ${scale}`, async () => {
+    const actual = await fixture.evaluate((f, a) => f.readCanvas(a), scale);
+    expect(actual).toEqual(pixels);
+  });
+
+  test(`PNG preserves RGB at alpha scale ${scale}`, async () => {
+    const actual = await fixture.evaluate((f, a) => f.readPng(a), scale);
+    expect(actual).toEqual({ type: "image/png", pixels });
+  });
+}
+
+for (const { type, alpha } of [
+  { type: "image/jpeg", alpha: 255 },
+  { type: "image/webp", alpha: 128 },
+]) {
+  test(`${type} matches the native canvas encoder`, async () => {
+    const { native, actual } = await fixture.evaluate(
+      (f, type) => f.readLossy(type),
+      type,
+    );
+    for (const result of [native, actual]) {
+      expect(result.type).toBe(type);
+      expect(result.pixels.map((pixel) => pixel[3])).toEqual([alpha, 255]);
     }
 
-    expect(result.override).toBe(true);
-    expect(result.sameContext).toBe(true);
-  } finally {
-    await browser.close();
-  }
-}, 30_000);
+    // WebP can round blue from 32 to 30. Allow one more level for readback.
+    // The original bug shifted each translucent channel by at least 15.
+    for (const [i, pixel] of actual.pixels.entries()) {
+      for (const channel of [0, 1, 2]) {
+        const delta = Math.abs(pixel[channel] - native.pixels[i][channel]);
+        expect(delta, `block ${i}, channel ${channel}`).toBeLessThanOrEqual(3);
+      }
+    }
+  });
+}
+
+test("explicit premultipliedAlpha overrides the default", async () => {
+  const override = await fixture.evaluate(({ GLRenderer }) => {
+    const attributes = { premultipliedAlpha: true };
+    const { gl } = new GLRenderer({ attributes });
+    return gl.getContextAttributes()?.premultipliedAlpha;
+  });
+  expect(override).toBe(true);
+});
+
+test("the renderer reuses a supplied WebGL context", async () => {
+  const reused = await fixture.evaluate(({ GLRenderer }) => {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    return gl !== null && new GLRenderer({ context: gl }).gl === gl;
+  });
+  expect(reused).toBe(true);
+});

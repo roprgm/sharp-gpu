@@ -1,5 +1,6 @@
 import { SharpGPU } from "../src";
-import { GLRenderer } from "../src/gl";
+
+export { GLRenderer } from "../src/gl";
 
 function createSurface() {
   const canvas = document.createElement("canvas");
@@ -12,13 +13,18 @@ function createSurface() {
   return context;
 }
 
-function fillBlock(ctx: CanvasRenderingContext2D, x: number, alpha: number) {
-  const block = ctx.createImageData(16, 16);
-  const pixel = [64, 100, 32, alpha];
-  for (let i = 0; i < block.data.length; i += 4) {
-    block.data.set(pixel, i);
+async function createImage(alphaScale = 1) {
+  const ctx = createSurface();
+  ctx.fillStyle = "rgba(64, 100, 32, 0.5)";
+  ctx.fillRect(0, 0, 16, 16);
+  ctx.fillStyle = "rgb(64, 100, 32)";
+  ctx.fillRect(16, 0, 16, 16);
+
+  const image = await SharpGPU.from(ctx.canvas.toDataURL());
+  if (alphaScale !== 1) {
+    image.linear([1, 1, 1, alphaScale]);
   }
-  ctx.putImageData(block, x, 0);
+  return { image, source: ctx.canvas };
 }
 
 function sample(context: CanvasRenderingContext2D) {
@@ -37,20 +43,20 @@ async function decode(blob: Blob) {
   }
 }
 
-async function readLossless(image: SharpGPU) {
+export async function readCanvas(alphaScale: number) {
+  const { image } = await createImage(alphaScale);
   const target = createSurface();
   await image.toCanvas(target.canvas);
-  return {
-    canvas: sample(target),
-    png: await decode(await image.toBlob("image/png")),
-  };
+  return sample(target);
 }
 
-async function readLossy(
-  image: SharpGPU,
-  source: HTMLCanvasElement,
-  type: string,
-) {
+export async function readPng(alphaScale: number) {
+  const { image } = await createImage(alphaScale);
+  return decode(await image.toBlob("image/png"));
+}
+
+export async function readLossy(type: string) {
+  const { image, source } = await createImage();
   const reference = await new Promise<Blob | null>((resolve) => {
     source.toBlob(resolve, type);
   });
@@ -60,27 +66,5 @@ async function readLossy(
   return {
     native: await decode(reference),
     actual: await decode(await image.toBlob(type)),
-  };
-}
-
-export async function checkExports() {
-  const source = createSurface();
-  fillBlock(source, 0, 128);
-  fillBlock(source, 16, 255);
-  const image = await SharpGPU.from(source.canvas.toDataURL());
-  const unchanged = await readLossless(image);
-  const jpeg = await readLossy(image, source.canvas, "image/jpeg");
-  const webp = await readLossy(image, source.canvas, "image/webp");
-  const halfAlpha = await readLossless(image.linear([1, 1, 1, 0.5]));
-
-  const renderer = new GLRenderer({ attributes: { premultipliedAlpha: true } });
-  const injected = new GLRenderer({ context: renderer.gl });
-  return {
-    unchanged,
-    halfAlpha,
-    jpeg,
-    webp,
-    override: renderer.gl.getContextAttributes()?.premultipliedAlpha,
-    sameContext: injected.gl === renderer.gl,
   };
 }
