@@ -1,6 +1,6 @@
-import { GLTexture } from "../gl";
-
+import { GLTexture, validateSize } from "../gl";
 import { COPY } from "../programs";
+import { assertDimension } from "../utils/dimensions";
 import { OperationContext, ProgramOperation } from "./base";
 
 export type Size = {
@@ -14,21 +14,39 @@ export type ResizeParams = {
 };
 
 export function computeSize(srcSize: Size, params: ResizeParams) {
-  if (params.width && params.height) {
-    return { width: params.width, height: params.height };
+  if (!params || typeof params !== "object") {
+    throw new TypeError("Resize options must be an object");
   }
 
-  const aspect = srcSize.width / srcSize.height;
-
-  if (params.width) {
-    return { width: params.width, height: params.width / aspect };
+  const { width, height } = params;
+  assertDimension("width", srcSize.width);
+  assertDimension("height", srcSize.height);
+  if (width !== undefined) {
+    assertDimension("width", width);
+  }
+  if (height !== undefined) {
+    assertDimension("height", height);
   }
 
-  if (params.height) {
-    return { width: params.height * aspect, height: params.height };
+  if (width !== undefined && height === undefined) {
+    const scaled = Math.max(
+      1,
+      Math.round((width * srcSize.height) / srcSize.width),
+    );
+    assertDimension("height", scaled);
+    return { width, height: scaled };
   }
 
-  return srcSize;
+  if (height !== undefined && width === undefined) {
+    const scaled = Math.max(
+      1,
+      Math.round((height * srcSize.width) / srcSize.height),
+    );
+    assertDimension("width", scaled);
+    return { width: scaled, height };
+  }
+
+  return { width: width ?? srcSize.width, height: height ?? srcSize.height };
 }
 
 export class ResizeOperation extends ProgramOperation<{
@@ -50,12 +68,10 @@ export class ResizeOperation extends ProgramOperation<{
   }
 
   run(ctx: OperationContext) {
-    const previous = {
-      width: ctx.target.texture.width,
-      height: ctx.target.texture.height,
-    };
-    const size = computeSize(previous, this.params);
-    ctx.target.texture.resize(size.width, size.height);
+    const { source } = this.getProps(ctx);
+    const { width, height } = computeSize(source, this.params);
+    validateSize(ctx.renderer.gl, width, height, "framebuffer");
+    ctx.target.texture.resize(width, height);
     super.run(ctx);
   }
 }
