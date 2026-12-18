@@ -1,5 +1,56 @@
+import { assertDimension } from "./utils/dimensions";
+
 // Generic type for WebGL context
 export type GLContext = WebGLRenderingContext | WebGL2RenderingContext;
+
+type SizeTarget = "texture" | "framebuffer" | "canvas";
+type GLLimits = Record<SizeTarget, { width: number; height: number }>;
+
+const limits = new WeakMap<GLContext, GLLimits>();
+
+function getLimits(gl: GLContext): GLLimits {
+  const cached = limits.get(gl);
+  if (cached) {
+    return cached;
+  }
+
+  const texture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  const renderbuffer = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
+  const viewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+  if (!texture || !renderbuffer || !viewport?.[0] || !viewport[1]) {
+    throw new Error("WebGL size limits are unavailable");
+  }
+
+  const width = Math.min(texture, viewport[0]);
+  const height = Math.min(texture, viewport[1]);
+  const result = {
+    texture: { width: texture, height: texture },
+    framebuffer: { width, height },
+    // Only the final drawing buffer needs to fit the renderbuffer limit.
+    canvas: {
+      width: Math.min(width, renderbuffer),
+      height: Math.min(height, renderbuffer),
+    },
+  };
+  limits.set(gl, result);
+  return result;
+}
+
+export function validateSize(
+  gl: GLContext,
+  width: number,
+  height: number,
+  target: SizeTarget,
+) {
+  assertDimension("width", width);
+  assertDimension("height", height);
+  const max = getLimits(gl)[target];
+  if (width > max.width || height > max.height) {
+    throw new RangeError(
+      `WebGL ${target} size ${width}x${height} exceeds the ${max.width}x${max.height} limit`,
+    );
+  }
+}
 
 // Map WebGL constants to human-readable values
 export const glMap = (gl: GLContext) => ({
@@ -144,6 +195,7 @@ export class GLTexture {
     const map = glMap(gl);
 
     const next = { ...this.params, ...params };
+    validateSize(gl, next.width, next.height, "texture");
     const minFilter = map.filter[next.minFilter];
     const magFilter = map.filter[next.magFilter];
     const wrapS = map.wrap[next.wrapS];
@@ -179,9 +231,6 @@ export class GLTexture {
   }
 
   resize(width: number, height: number) {
-    if (width <= 0 || height <= 0) {
-      throw new Error("Texture width and height must be positive");
-    }
     if (width === this.width && height === this.height) {
       return;
     }
@@ -302,9 +351,11 @@ export class GLFramebuffer {
   }
 
   use(fn: () => void) {
+    const { width, height } = this.texture;
+    validateSize(this.gl, width, height, "framebuffer");
     this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, this.handle);
     try {
-      this.gl.viewport(0, 0, this.texture.width, this.texture.height);
+      this.gl.viewport(0, 0, width, height);
       fn();
     } finally {
       this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
@@ -814,13 +865,34 @@ export class GLRenderer {
   }
 
   resize(width: number, height: number) {
-    if (this.canvas.width !== width) {
-      this.canvas.width = width;
+    const { gl, canvas } = this;
+    validateSize(gl, width, height, "canvas");
+    const previousWidth = canvas.width;
+    const previousHeight = canvas.height;
+    if (previousWidth !== width) {
+      canvas.width = width;
     }
-    if (this.canvas.height !== height) {
-      this.canvas.height = height;
+    if (previousHeight !== height) {
+      canvas.height = height;
     }
-    this.gl.viewport(0, 0, width, height);
+
+    const { drawingBufferWidth, drawingBufferHeight } = gl;
+    if (drawingBufferWidth !== width || drawingBufferHeight !== height) {
+      canvas.width = previousWidth;
+      canvas.height = previousHeight;
+      if (
+        previousWidth > 0 &&
+        previousHeight > 0 &&
+        gl.drawingBufferWidth === previousWidth &&
+        gl.drawingBufferHeight === previousHeight
+      ) {
+        gl.viewport(0, 0, previousWidth, previousHeight);
+      }
+      throw new RangeError(
+        `Requested ${width}x${height}, but WebGL allocated ${drawingBufferWidth}x${drawingBufferHeight}. Try a smaller output.`,
+      );
+    }
+    gl.viewport(0, 0, width, height);
   }
 
   clear(color = [0, 0, 0, 1]) {
@@ -846,14 +918,19 @@ export class GLRenderer {
     return new GLTexture(this.gl, params);
   }
 
+  private renderTargetSize() {
+    const width = Math.max(1, this.canvas.width);
+    const height = Math.max(1, this.canvas.height);
+    validateSize(this.gl, width, height, "framebuffer");
+    return { width, height };
+  }
+
   framebuffer(texture?: GLTexture): GLFramebuffer {
     if (texture) {
+      validateSize(this.gl, texture.width, texture.height, "framebuffer");
       return new GLFramebuffer(this.gl, texture);
     }
-    const attachment = this.texture({
-      width: this.canvas.width,
-      height: this.canvas.height,
-    });
+    const attachment = this.texture(this.renderTargetSize());
     try {
       return new GLFramebuffer(this.gl, attachment, true);
     } catch (error) {
@@ -921,7 +998,8 @@ export class GLRenderer {
       return created;
     }
 
-    target.texture.resize(this.canvas.width, this.canvas.height);
+    const { width, height } = this.renderTargetSize();
+    target.texture.resize(width, height);
     return target;
   }
 

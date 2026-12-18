@@ -141,9 +141,17 @@ renderer releases all remaining programs and their default quads.
 .lut((x: number) => number) // Function mapping
 .lut([...values])           // Array of values
 
-// Resize
-.resize({ width: number, height: number })
+// Resize by width, height, or both
+.resize({ width?: number, height?: number })
 ```
+
+### Resize dimensions
+
+Pass one dimension to preserve the aspect ratio. The other dimension rounds to the nearest pixel, with a minimum of one. For example, resizing a 2 × 1 image with `.resize({ width: 1 })` produces 1 × 1. Pass both dimensions for an exact size, or `{}` to keep the current size.
+
+Only `undefined` counts as omitted. Explicit dimensions must be positive integers. Zero, `null`, fractions and nonfinite numbers now cause `toCanvas` and `toBlob` to reject with a `RangeError`.
+
+Output size depends on the device's WebGL limits and available memory. If the browser allocates a smaller drawing buffer, the export rejects instead of returning cropped pixels. This can clear the internal canvas. Try a smaller size on a fresh clone of the original image.
 
 ## Development
 

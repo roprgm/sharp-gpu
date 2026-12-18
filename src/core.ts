@@ -82,14 +82,14 @@ export class SharpGPU {
     await image.decode();
     this.assertActive();
 
+    const size = { width: image.naturalWidth, height: image.naturalHeight };
     const texture = this.renderer.texture({
-      width: image.width,
-      height: image.height,
+      ...size,
       data: image,
       flipY: true,
     });
 
-    return this.resize(image).copy(this.own(texture));
+    return this.resize(size).copy(this.own(texture));
   }
 
   // Operations
@@ -224,7 +224,13 @@ export class SharpGPU {
     this.render();
     return new Promise((resolve, reject) => {
       this.canvas.toBlob(
-        (blob) => (blob ? resolve(blob) : reject()),
+        (blob) => {
+          if (!blob) {
+            reject(new Error("Failed to encode canvas as a blob"));
+            return;
+          }
+          resolve(blob);
+        },
         type,
         quality,
       );

@@ -36,8 +36,27 @@ function setup() {
     expect(live.delete(handle)).toBe(true);
   }
 
+  function getParameter(key: number): number | number[] | null {
+    if (key === gl.MAX_VIEWPORT_DIMS) {
+      return [8192, 8192];
+    }
+    if (key === gl.MAX_TEXTURE_SIZE || key === gl.MAX_RENDERBUFFER_SIZE) {
+      return 8192;
+    }
+    return null;
+  }
+
   const gl = {
     canvas: { width: 2, height: 2 },
+    MAX_TEXTURE_SIZE: 4,
+    MAX_RENDERBUFFER_SIZE: 5,
+    MAX_VIEWPORT_DIMS: 6,
+    get drawingBufferWidth() {
+      return this.canvas.width;
+    },
+    get drawingBufferHeight() {
+      return this.canvas.height;
+    },
     bound: null as WebGLFramebuffer | null,
     uploads: 0,
     clears: 0,
@@ -68,7 +87,7 @@ function setup() {
     getProgramParameter: () => true,
     getUniformLocation: () => ({}),
     getAttribLocation: () => 0,
-    getParameter: () => null,
+    getParameter,
   };
 
   const context = new Proxy(gl, {
@@ -79,8 +98,8 @@ function setup() {
   Object.assign(globalThis, {
     document: { createElement: () => ({ getContext: () => context }) },
     Image: class {
-      width = 2;
-      height = 2;
+      naturalWidth = 2;
+      naturalHeight = 2;
       async decode() {}
     },
   });
@@ -138,6 +157,7 @@ test("destroy during an operation stops the final copy", async () => {
 
 test("WebGL1 clears both reused targets and restores the clear color", async () => {
   const { gl, canvas } = setup();
+  const { getParameter } = gl;
   Reflect.deleteProperty(gl, "clearBufferfv");
   const original = [0.25, 0.5, 0.75, 1];
   let color = original;
@@ -145,7 +165,7 @@ test("WebGL1 clears both reused targets and restores the clear color", async () 
   Object.assign(gl, {
     COLOR_CLEAR_VALUE: 1,
     getParameter(key: number) {
-      return key === this.COLOR_CLEAR_VALUE ? color : null;
+      return key === this.COLOR_CLEAR_VALUE ? color : getParameter(key);
     },
     clearColor(...rgba: number[]) {
       color = rgba;
@@ -167,6 +187,7 @@ test("WebGL1 clears both reused targets and restores the clear color", async () 
 
 test("reused targets clear fully and restore caller state even on failure", async () => {
   const { gl, canvas, created, live } = setup();
+  const { getParameter } = gl;
   const enabled = new Set([1, 2]);
   const original = [false, true, false, true];
   let mask = original;
@@ -178,7 +199,7 @@ test("reused targets clear fully and restore caller state even on failure", asyn
     isEnabled: (key: number) => enabled.has(key),
     enable: (key: number) => enabled.add(key),
     disable: (key: number) => enabled.delete(key),
-    getParameter: (key: number) => (key === 3 ? mask : null),
+    getParameter: (key: number) => (key === 3 ? mask : getParameter(key)),
     colorMask(...channels: boolean[]) {
       mask = channels;
     },
