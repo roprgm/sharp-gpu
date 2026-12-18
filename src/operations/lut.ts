@@ -49,14 +49,14 @@ function createLerp(src: number[]) {
 }
 
 export class LUTOperation extends ProgramOperation<LUTUniforms> {
-  private lut?: LUTParams["lut"];
+  private lut: NonNullable<LUTParams["lut"]>;
   private texture?: GLTexture;
   private lastLut?: LUTParams["lut"];
   private readonly data = new Uint8ClampedArray(256);
 
   constructor(params: LUTParams = {}) {
     super(lutProgram);
-    this.lut = params.lut;
+    this.lut = params.lut ?? [0, 1];
   }
 
   private ensureTexture(ctx: OperationContext) {
@@ -75,13 +75,10 @@ export class LUTOperation extends ProgramOperation<LUTUniforms> {
     return this.texture;
   }
 
-  private updateTexture(lut: LUTParams["lut"]) {
-    const target = lut ?? [0, 1];
+  private updateTexture(target: NonNullable<LUTParams["lut"]>) {
     if (target === this.lastLut) {
       return;
     }
-    this.lastLut = target;
-
     const interpolate =
       typeof target === "function" ? target : createLerp(target);
     for (let i = 0; i < 256; i++) {
@@ -91,6 +88,7 @@ export class LUTOperation extends ProgramOperation<LUTUniforms> {
     this.texture?.update({
       data: this.data,
     });
+    this.lastLut = target;
   }
 
   getProps(ctx: OperationContext): LUTUniforms {
@@ -108,5 +106,7 @@ export class LUTOperation extends ProgramOperation<LUTUniforms> {
 
   dispose() {
     this.texture?.dispose();
+    this.texture = undefined;
+    this.lastLut = undefined;
   }
 }

@@ -71,7 +71,7 @@ async function main() {
 
   const params = createDefaultParams();
 
-  const render = () => {
+  const draw = async () => {
     const multiplyVec: [number, number, number, number] = [
       params.multiply.r,
       params.multiply.g,
@@ -86,30 +86,38 @@ async function main() {
       mapAddChannel(params.add.a),
     ];
 
-    let pipeline = image
-      .clone()
-      .modulate({
-        brightness: params.brightness,
-        saturation: params.saturation,
-        hue: params.hue,
-        lightness: params.lightness,
-      })
-      .linear(multiplyVec, addVec)
-      .gamma(params.gamma);
+    const pipeline = image.clone();
+    try {
+      pipeline
+        .modulate({
+          brightness: params.brightness,
+          saturation: params.saturation,
+          hue: params.hue,
+          lightness: params.lightness,
+        })
+        .linear(multiplyVec, addVec)
+        .gamma(params.gamma);
 
-    if (params.toneCurve.enabled) {
-      pipeline = pipeline.lut(params.toneCurve.lut);
+      if (params.toneCurve.enabled) {
+        pipeline.lut(params.toneCurve.lut);
+      }
+
+      if (params.blur > 0) {
+        pipeline.blur(params.blur);
+      }
+
+      if (params.negate) {
+        pipeline.negate();
+      }
+
+      await pipeline.toCanvas(canvas);
+    } finally {
+      pipeline.destroy();
     }
+  };
 
-    if (params.blur > 0) {
-      pipeline = pipeline.blur(params.blur);
-    }
-
-    if (params.negate) {
-      pipeline = pipeline.negate();
-    }
-
-    pipeline.toCanvas(canvas);
+  const render = () => {
+    draw().catch(console.error);
   };
 
   const pane = new Pane({ title: "SharpGPU Controls" });
@@ -225,4 +233,4 @@ async function main() {
   render();
 }
 
-main();
+main().catch(console.error);
