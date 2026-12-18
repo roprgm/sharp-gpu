@@ -875,6 +875,43 @@ export class GLRenderer {
     }
   }
 
+  private clearTargets(src: GLFramebuffer, dst: GLFramebuffer) {
+    const gl = this.gl;
+    const scissor = gl.isEnabled(gl.SCISSOR_TEST);
+    const discard =
+      "RASTERIZER_DISCARD" in gl && gl.isEnabled(gl.RASTERIZER_DISCARD);
+    const mask: [boolean, boolean, boolean, boolean] | null = gl.getParameter(
+      gl.COLOR_WRITEMASK,
+    );
+    const masked = mask && mask.includes(false);
+    const clear = () => this.clearTarget();
+
+    // Filters can sample outside the caller's clip or read masked channels.
+    try {
+      if (scissor) {
+        gl.disable(gl.SCISSOR_TEST);
+      }
+      if (discard) {
+        gl.disable(gl.RASTERIZER_DISCARD);
+      }
+      if (masked) {
+        gl.colorMask(true, true, true, true);
+      }
+      src.use(clear);
+      dst.use(clear);
+    } finally {
+      if (masked) {
+        gl.colorMask(...mask);
+      }
+      if (discard) {
+        gl.enable(gl.RASTERIZER_DISCARD);
+      }
+      if (scissor) {
+        gl.enable(gl.SCISSOR_TEST);
+      }
+    }
+  }
+
   private renderTarget(index: number) {
     const target = this.targets[index];
     if (!target) {
@@ -883,16 +920,18 @@ export class GLRenderer {
       return created;
     }
 
-    // Both sides of the first pass must start transparent, even for blends.
     target.texture.resize(this.canvas.width, this.canvas.height);
-    target.use(() => this.clearTarget());
     return target;
   }
 
   useRenderTargets(draw: (src: GLFramebuffer, dst: GLFramebuffer) => void) {
     // A custom operation can render a clone before the outer draw finishes.
+    const reuse = this.activeTargets < this.targets.length;
     const src = this.renderTarget(this.activeTargets);
     const dst = this.renderTarget(this.activeTargets + 1);
+    if (reuse) {
+      this.clearTargets(src, dst);
+    }
     this.activeTargets += 2;
     try {
       draw(src, dst);

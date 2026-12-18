@@ -165,6 +165,49 @@ test("WebGL1 clears both reused targets and restores the clear color", async () 
   image.destroy();
 });
 
+test("reused targets clear fully and restore caller state even on failure", async () => {
+  const { gl, canvas, created, live } = setup();
+  const enabled = new Set([1, 2]);
+  const original = [false, true, false, true];
+  let mask = original;
+  let clears = 0;
+  Object.assign(gl, {
+    SCISSOR_TEST: 1,
+    RASTERIZER_DISCARD: 2,
+    COLOR_WRITEMASK: 3,
+    isEnabled: (key: number) => enabled.has(key),
+    enable: (key: number) => enabled.add(key),
+    disable: (key: number) => enabled.delete(key),
+    getParameter: (key: number) => (key === 3 ? mask : null),
+    colorMask(...channels: boolean[]) {
+      mask = channels;
+    },
+    clearBufferfv() {
+      expect(enabled.size).toBe(0);
+      expect(mask).toEqual([true, true, true, true]);
+      if (++clears === 2) {
+        throw new Error("clear failed");
+      }
+    },
+  });
+
+  function expectRestored() {
+    expect(enabled).toEqual(new Set([1, 2]));
+    expect(mask).toEqual(original);
+  }
+
+  const image = new SharpGPU().addOperation({ run: expectRestored });
+  await image.toCanvas(canvas);
+  await expect(image.toCanvas(canvas)).rejects.toThrow("clear failed");
+  expectRestored();
+  expect(gl.bound).toBeNull();
+  await image.toCanvas(canvas);
+  expect(clears).toBe(4);
+  expect(created.framebuffer).toBe(2);
+  image.destroy();
+  expect(live.size).toBe(0);
+});
+
 test("clones release private LUTs while keeping inherited inputs and LUTs alive", async () => {
   const { canvas, created, live } = setup();
   const image = (await SharpGPU.from("input")).lut([0, 1]);
