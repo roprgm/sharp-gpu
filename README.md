@@ -88,6 +88,10 @@ const blob = await image.blur(5).grayscale().toBlob("image/png");
 image.destroy();
 ```
 
+By default, `toBlob("image/jpeg")` now blends translucent pixels over black, so they may look darker than before. Opaque images are unchanged. Use PNG or WebP (where supported) to keep transparency.
+
+### Resource lifetime
+
 Call `destroy()` on each pipeline, including temporary clones, when you finish
 using it. Clones share their renderer and existing operations. Destroying one
 branch leaves the others usable. The last user releases each shared resource.
@@ -155,6 +159,10 @@ bun run dev
 
 # Type checking
 bun run typecheck
+
+# Run the WebGL export tests (install Chromium once)
+bunx playwright install chromium --only-shell
+bun test
 
 # Run example
 cd example && bun install && bun run dev

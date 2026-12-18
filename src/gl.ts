@@ -796,6 +796,7 @@ export class GLRenderer {
       canvas.getContext("webgl2", {
         antialias: true,
         alpha: true,
+        premultipliedAlpha: false,
         preserveDrawingBuffer: true,
         depth: false,
         ...params.attributes,
