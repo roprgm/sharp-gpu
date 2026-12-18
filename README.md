@@ -84,7 +84,28 @@ await image
 
 // Or export as a blob
 const blob = await image.blur(5).grayscale().toBlob("image/png");
+
+image.destroy();
 ```
+
+By default, `toBlob("image/jpeg")` now blends translucent pixels over black, so they may look darker than before. Opaque images are unchanged. Use PNG or WebP (where supported) to keep transparency.
+
+### Resource lifetime
+
+Call `destroy()` on each pipeline, including temporary clones, when you finish
+using it. Clones share their renderer and existing operations. Destroying one
+branch leaves the others usable. The last user releases each shared resource.
+Repeated calls to `destroy()` are safe.
+
+The pipeline owns images loaded with `from()` or `loadImage()` and LUTs added
+with `lut()`. If you supply a renderer, operations, or a texture for `copy()`,
+you retain ownership. Dispose of a supplied renderer after all its pipelines
+finish to release its cached programs and render targets.
+
+In custom operations, reuse the same definition object to avoid recompiling
+the program on every draw. The renderer uses a weak map keyed by definition.
+You can keep using a program after dropping its definition. Disposing the
+renderer releases all remaining programs and their default quads.
 
 ### Available Operations
 
@@ -146,6 +167,10 @@ bun run dev
 
 # Type checking
 bun run typecheck
+
+# Run the WebGL export tests (install Chromium once)
+bunx playwright install chromium --only-shell
+bun test
 
 # Run example
 cd example && bun install && bun run dev

@@ -172,7 +172,7 @@ export class GLTexture {
     try {
       this.update(params);
     } catch (error) {
-      gl.deleteTexture(handle);
+      this.dispose();
       throw error;
     }
   }
@@ -196,15 +196,13 @@ export class GLTexture {
 
     const next = { ...this.params, ...params };
     validateSize(gl, next.width, next.height, "texture");
-    this.params = next;
-
-    const minFilter = map.filter[this.params.minFilter];
-    const magFilter = map.filter[this.params.magFilter];
-    const wrapS = map.wrap[this.params.wrapS];
-    const wrapT = map.wrap[this.params.wrapT];
-    const format = map.format[this.params.format];
-    const type = map.type[this.params.type];
-    const data = this.params.data;
+    const minFilter = map.filter[next.minFilter];
+    const magFilter = map.filter[next.magFilter];
+    const wrapS = map.wrap[next.wrapS];
+    const wrapT = map.wrap[next.wrapT];
+    const format = map.format[next.format];
+    const type = map.type[next.type];
+    const data = next.data;
 
     gl.bindTexture(gl.TEXTURE_2D, this.handle);
 
@@ -212,7 +210,7 @@ export class GLTexture {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magFilter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapS);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrapT);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, this.params.flipY ? 1 : 0);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, next.flipY ? 1 : 0);
 
     if (data && !ArrayBuffer.isView(data)) {
       gl.texImage2D(gl.TEXTURE_2D, 0, format, format, type, data);
@@ -221,14 +219,15 @@ export class GLTexture {
         gl.TEXTURE_2D,
         0,
         format,
-        this.width,
-        this.height,
+        next.width,
+        next.height,
         0,
         format,
         type,
         data,
       );
     }
+    this.params = next;
   }
 
   resize(width: number, height: number) {
@@ -262,12 +261,20 @@ export class GLBuffer {
   constructor(gl: GLContext, params: Partial<GLBufferParams> = {}) {
     this.gl = gl;
     this.handle = gl.createBuffer();
+    if (!this.handle) {
+      throw new Error("Failed to create buffer");
+    }
 
     this.target = params.target ?? "array";
     this.usage = params.usage ?? "static";
 
     if (params.data) {
-      this.update(params.data);
+      try {
+        this.update(params.data);
+      } catch (error) {
+        this.dispose();
+        throw error;
+      }
     }
   }
 
@@ -282,15 +289,16 @@ export class GLBuffer {
   }
 
   use(fn: () => void) {
-    if (!this.handle) return;
     const targetEnum = glMap(this.gl).bufferTarget[this.target];
     this.gl.bindBuffer(targetEnum, this.handle);
-    fn();
-    this.gl.bindBuffer(targetEnum, null);
+    try {
+      fn();
+    } finally {
+      this.gl.bindBuffer(targetEnum, null);
+    }
   }
 
   update(data: GLBufferData) {
-    if (!this.handle) return;
     const targetEnum = glMap(this.gl).bufferTarget[this.target];
     const usageEnum = glMap(this.gl).bufferUsage[this.usage];
     const payload = this.normalizeData(data);
@@ -313,35 +321,52 @@ export class GLFramebuffer {
   readonly texture: GLTexture;
   readonly handle: WebGLFramebuffer;
 
-  constructor(gl: GLContext, texture: GLTexture) {
+  constructor(
+    gl: GLContext,
+    texture: GLTexture,
+    private ownsTexture = false,
+  ) {
     this.gl = gl;
     this.texture = texture;
     this.handle = gl.createFramebuffer();
+    if (!this.handle) {
+      throw new Error("Failed to create framebuffer");
+    }
 
-    // bind
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.handle);
-    gl.framebufferTexture2D(
-      gl.FRAMEBUFFER,
-      gl.COLOR_ATTACHMENT0,
-      gl.TEXTURE_2D,
-      this.texture.handle,
-      0,
-    );
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.handle);
+      gl.framebufferTexture2D(
+        gl.FRAMEBUFFER,
+        gl.COLOR_ATTACHMENT0,
+        gl.TEXTURE_2D,
+        this.texture.handle,
+        0,
+      );
+    } catch (error) {
+      gl.deleteFramebuffer(this.handle);
+      throw error;
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
   }
 
   use(fn: () => void) {
     const { width, height } = this.texture;
     validateSize(this.gl, width, height, "framebuffer");
     this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, this.handle);
-    this.gl.viewport(0, 0, width, height);
-    fn();
-    this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
+    try {
+      this.gl.viewport(0, 0, width, height);
+      fn();
+    } finally {
+      this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
+    }
   }
 
   dispose() {
     this.gl.deleteFramebuffer(this.handle);
-    this.texture.dispose();
+    if (this.ownsTexture) {
+      this.texture.dispose();
+    }
   }
 }
 
@@ -405,9 +430,32 @@ type GLProgramAttribute<Props> = {
   value: GLAttribute | ((props: Props) => GLAttribute);
 };
 
+// The renderer can retain these handles without retaining user callbacks.
+const programResources = Symbol("programResources");
+
+class ProgramResources {
+  quad?: GLBuffer;
+  disposed = false;
+
+  constructor(
+    private gl: GLContext,
+    private handle: WebGLProgram,
+  ) {}
+
+  dispose() {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.quad?.dispose();
+    this.gl.deleteProgram(this.handle);
+  }
+}
+
 export class GLProgram<Props extends {} = {}> {
   readonly gl: GLContext;
   private readonly handle: WebGLProgram;
+  readonly [programResources]: ProgramResources;
 
   private blend: GLBlendConfig = {
     enabled: false,
@@ -421,7 +469,6 @@ export class GLProgram<Props extends {} = {}> {
 
   private uniforms: Record<string, GLProgramUniform<Props>> = {};
   private attributes: Record<string, GLProgramAttribute<Props>> = {};
-  private attributeCache = new Map<number, GLAttribute>();
 
   static readonly DEFAULT_VERT = /* glsl */ `
     precision mediump float;
@@ -454,12 +501,6 @@ export class GLProgram<Props extends {} = {}> {
 
     const vert = definition.vert ?? GLProgram.DEFAULT_VERT;
     const frag = definition.frag ?? GLProgram.DEFAULT_FRAG;
-    const attributes = definition.attributes ?? {
-      position: {
-        buffer: GLProgram.createFSQuadBuffer(gl),
-        size: 2,
-      },
-    };
 
     if (!vert.length || !frag.length) {
       throw new Error("Program requires both vertex and fragment shaders");
@@ -476,13 +517,22 @@ export class GLProgram<Props extends {} = {}> {
     this.indexType = definition.indexType ?? "uint16";
 
     this.handle = this.buildProgram(gl, vert, frag);
+    this[programResources] = new ProgramResources(gl, this.handle);
 
-    if (definition.uniforms) {
-      this.uniforms = this.buildUniforms(gl, definition.uniforms);
-    }
-
-    if (attributes) {
+    try {
+      if (definition.uniforms) {
+        this.uniforms = this.buildUniforms(gl, definition.uniforms);
+      }
+      let attributes = definition.attributes;
+      if (!attributes) {
+        const quad = GLProgram.createFSQuadBuffer(gl);
+        this[programResources].quad = quad;
+        attributes = { position: { buffer: quad, size: 2 } };
+      }
       this.attributes = this.buildAttributes(gl, attributes);
+    } catch (error) {
+      this.dispose();
+      throw error;
     }
   }
 
@@ -510,52 +560,45 @@ export class GLProgram<Props extends {} = {}> {
     return result;
   }
 
-  private compileShader(gl: GLContext, type: number, source: string) {
+  private attachShader(program: WebGLProgram, type: number, source: string) {
+    const gl = this.gl;
     const shader = gl.createShader(type);
     if (!shader) {
       throw new Error("Failed to create shader");
     }
 
-    gl.shaderSource(shader, source);
-    gl.compileShader(shader);
-
-    const compiled = gl.getShaderParameter(shader, gl.COMPILE_STATUS);
-    if (!compiled) {
-      const log = gl.getShaderInfoLog(shader) ?? "";
+    try {
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(shader) ?? "";
+        throw new Error(`Shader compile failed: ${log}`);
+      }
+      gl.attachShader(program, shader);
+    } finally {
+      // An attached shader stays alive until its program is deleted.
       gl.deleteShader(shader);
-      throw new Error(`Shader compile failed: ${log}`);
     }
-
-    return shader;
   }
 
   private buildProgram(gl: GLContext, vertSrc: string, fragSrc: string) {
-    const vert = this.compileShader(gl, gl.VERTEX_SHADER, vertSrc);
-    const frag = this.compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
-
     const program = gl.createProgram();
     if (!program) {
-      gl.deleteShader(vert);
-      gl.deleteShader(frag);
       throw new Error("Failed to create program");
     }
-
-    gl.attachShader(program, vert);
-    gl.attachShader(program, frag);
-    gl.linkProgram(program);
-
-    const linked = gl.getProgramParameter(program, gl.LINK_STATUS);
-    if (!linked) {
-      const log = gl.getProgramInfoLog(program) ?? "";
+    try {
+      this.attachShader(program, gl.VERTEX_SHADER, vertSrc);
+      this.attachShader(program, gl.FRAGMENT_SHADER, fragSrc);
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(program) ?? "";
+        throw new Error(`Program link failed: ${log}`);
+      }
+      return program;
+    } catch (error) {
       gl.deleteProgram(program);
-      gl.deleteShader(vert);
-      gl.deleteShader(frag);
-      throw new Error(`Program link failed: ${log}`);
+      throw error;
     }
-
-    gl.deleteShader(vert);
-    gl.deleteShader(frag);
-    return program;
   }
 
   private writeUniformArray(
@@ -703,14 +746,8 @@ export class GLProgram<Props extends {} = {}> {
           ? attribute.value(props)
           : attribute.value;
 
-      const cached = this.attributeCache.get(attribute.location);
-
-      if (cached === value) {
-        continue;
-      }
-
+      // Other draws on this context can replace the vertex array's bindings.
       this.writeAttribute(gl, attribute.location, value);
-      this.attributeCache.set(attribute.location, value);
     }
   }
 
@@ -778,7 +815,7 @@ export class GLProgram<Props extends {} = {}> {
   }
 
   dispose() {
-    this.gl.deleteProgram(this.handle);
+    this[programResources].dispose();
   }
 }
 
@@ -791,7 +828,17 @@ export type GLRendererParams = {
 
 export class GLRenderer {
   gl: GLContext;
-  programs: WeakMap<GLProgramDefinition, GLProgram>;
+  programs = new WeakMap<GLProgramDefinition, GLProgram>();
+  private ownedPrograms = new Set<ProgramResources>();
+  private collectedPrograms =
+    typeof FinalizationRegistry === "undefined"
+      ? undefined
+      : new FinalizationRegistry<ProgramResources>((resources) => {
+          this.ownedPrograms.delete(resources);
+          resources.dispose();
+        });
+  private targets: GLFramebuffer[] = [];
+  private activeTargets = 0;
 
   constructor(params: GLRendererParams = {}) {
     const canvas = params.canvas ?? document.createElement("canvas");
@@ -800,6 +847,7 @@ export class GLRenderer {
       canvas.getContext("webgl2", {
         antialias: true,
         alpha: true,
+        premultipliedAlpha: false,
         preserveDrawingBuffer: true,
         depth: false,
         ...params.attributes,
@@ -810,7 +858,6 @@ export class GLRenderer {
     }
 
     this.gl = context;
-    this.programs = new WeakMap();
   }
 
   get canvas() {
@@ -856,11 +903,14 @@ export class GLRenderer {
 
   program<Props extends {} = {}>(definition: GLProgramDefinition<Props>) {
     const cached = this.programs.get(definition as GLProgramDefinition);
-    if (cached) {
+    if (cached && !cached[programResources].disposed) {
       return cached;
     }
     const program = new GLProgram(this.gl, definition);
     this.programs.set(definition as GLProgramDefinition, program as GLProgram);
+    const resources = program[programResources];
+    this.ownedPrograms.add(resources);
+    this.collectedPrograms?.register(program, resources, resources);
     return program as GLProgram<Props>;
   }
 
@@ -868,14 +918,105 @@ export class GLRenderer {
     return new GLTexture(this.gl, params);
   }
 
-  framebuffer(texture?: GLTexture): GLFramebuffer {
-    const width = texture?.width ?? Math.max(1, this.canvas.width);
-    const height = texture?.height ?? Math.max(1, this.canvas.height);
+  private renderTargetSize() {
+    const width = Math.max(1, this.canvas.width);
+    const height = Math.max(1, this.canvas.height);
     validateSize(this.gl, width, height, "framebuffer");
-    return new GLFramebuffer(
-      this.gl,
-      texture ?? this.texture({ width, height }),
+    return { width, height };
+  }
+
+  framebuffer(texture?: GLTexture): GLFramebuffer {
+    if (texture) {
+      validateSize(this.gl, texture.width, texture.height, "framebuffer");
+      return new GLFramebuffer(this.gl, texture);
+    }
+    const attachment = this.texture(this.renderTargetSize());
+    try {
+      return new GLFramebuffer(this.gl, attachment, true);
+    } catch (error) {
+      attachment.dispose();
+      throw error;
+    }
+  }
+
+  private clearTarget() {
+    const gl = this.gl;
+    if ("clearBufferfv" in gl) {
+      gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+      return;
+    }
+    const [r, g, b, a] = gl.getParameter(gl.COLOR_CLEAR_VALUE);
+    try {
+      this.clear([0, 0, 0, 0]);
+    } finally {
+      gl.clearColor(r, g, b, a);
+    }
+  }
+
+  private clearTargets(src: GLFramebuffer, dst: GLFramebuffer) {
+    const gl = this.gl;
+    const scissor = gl.isEnabled(gl.SCISSOR_TEST);
+    const discard =
+      "RASTERIZER_DISCARD" in gl && gl.isEnabled(gl.RASTERIZER_DISCARD);
+    const mask: [boolean, boolean, boolean, boolean] | null = gl.getParameter(
+      gl.COLOR_WRITEMASK,
     );
+    const masked = mask && mask.includes(false);
+    const clear = () => this.clearTarget();
+
+    // Filters can sample outside the caller's clip or read masked channels.
+    try {
+      if (scissor) {
+        gl.disable(gl.SCISSOR_TEST);
+      }
+      if (discard) {
+        gl.disable(gl.RASTERIZER_DISCARD);
+      }
+      if (masked) {
+        gl.colorMask(true, true, true, true);
+      }
+      src.use(clear);
+      dst.use(clear);
+    } finally {
+      if (masked) {
+        gl.colorMask(...mask);
+      }
+      if (discard) {
+        gl.enable(gl.RASTERIZER_DISCARD);
+      }
+      if (scissor) {
+        gl.enable(gl.SCISSOR_TEST);
+      }
+    }
+  }
+
+  private renderTarget(index: number) {
+    const target = this.targets[index];
+    if (!target) {
+      const created = this.framebuffer();
+      this.targets.push(created);
+      return created;
+    }
+
+    const { width, height } = this.renderTargetSize();
+    target.texture.resize(width, height);
+    return target;
+  }
+
+  useRenderTargets(draw: (src: GLFramebuffer, dst: GLFramebuffer) => void) {
+    // A custom operation can render a clone before the outer draw finishes.
+    const reuse = this.activeTargets < this.targets.length;
+    const src = this.renderTarget(this.activeTargets);
+    const dst = this.renderTarget(this.activeTargets + 1);
+    if (reuse) {
+      this.clearTargets(src, dst);
+    }
+    this.activeTargets += 2;
+    try {
+      draw(src, dst);
+    } finally {
+      this.activeTargets -= 2;
+    }
   }
 
   buffer(params: Partial<GLBufferParams> = {}) {
@@ -883,9 +1024,15 @@ export class GLRenderer {
   }
 
   dispose() {
-    for (const program of Object.values(this.programs)) {
-      program.dispose();
+    for (const target of this.targets) {
+      target.dispose();
     }
+    this.targets = [];
+    for (const resources of this.ownedPrograms) {
+      this.collectedPrograms?.unregister(resources);
+      resources.dispose();
+    }
+    this.ownedPrograms.clear();
     this.programs = new WeakMap();
   }
 }

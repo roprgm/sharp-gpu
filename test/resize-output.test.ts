@@ -1,4 +1,6 @@
 import { expect, mock, test } from "bun:test";
+import { join } from "node:path";
+import { chromium } from "playwright";
 import { SharpGPU } from "../src/core";
 import { GLContext, GLRenderer } from "../src/gl";
 
@@ -33,6 +35,8 @@ function setup() {
     createFramebuffer: () => ({}),
     bindFramebuffer() {},
     framebufferTexture2D() {},
+    isEnabled: () => false,
+    clearBufferfv() {},
     viewport(x: number, y: number, width: number, height: number) {
       calls.push(`viewport ${width}x${height}`);
     },
@@ -88,9 +92,25 @@ test("does not cache unavailable limits or allocate oversized scratch textures",
   expect(() => framebuffer.use(() => {})).toThrow(RangeError);
 });
 
+test("validates the starting canvas before resizing reused targets", () => {
+  const { renderer, canvas, gl, calls } = setup();
+  renderer.useRenderTargets(() => {});
+  calls.length = 0;
+  canvas.width = 25;
+  expect(() => renderer.useRenderTargets(() => {})).toThrow(/25x2.*24x16/);
+  expect(calls).toEqual([]);
+
+  canvas.width = 0;
+  renderer.useRenderTargets((src, dst) => {
+    expect([src.texture.width, dst.texture.width]).toEqual([1, 1]);
+  });
+  expect(gl.createTexture).toHaveBeenCalledTimes(2);
+});
+
 test("respects viewport axes and applies the renderbuffer limit only to the output", async () => {
   const { image, canvas, calls } = setup();
   const target = { width: 9, height: 8 } as HTMLCanvasElement;
+  image.renderer.useRenderTargets(() => {});
   for (const params of [
     { width: 25 },
     { width: 1, height: 17 },
@@ -100,7 +120,7 @@ test("respects viewport axes and applies the renderbuffer limit only to the outp
     await expect(image.clone().resize(params).toCanvas(target)).rejects.toThrow(
       RangeError,
     );
-    expect(calls).toEqual(["upload 4x2", "upload 4x2"]);
+    expect(calls).toEqual(["viewport 4x2", "viewport 4x2"]);
     expect(image.size).toEqual({ width: 4, height: 2 });
     expect([target.width, target.height]).toEqual([9, 8]);
   }
@@ -180,3 +200,63 @@ test("uses decoded image dimensions before uploading", async () => {
     }
   }
 });
+
+test("a tiny image exports to canvas and PNG across a failed resize", async () => {
+  const { success, outputs, logs } = await Bun.build({
+    entrypoints: [join(import.meta.dir, "../src/index.ts")],
+    target: "browser",
+  });
+  if (!success || !outputs[0]) {
+    throw new AggregateError(logs, "Failed to bundle the WebGL tests");
+  }
+  const script = Buffer.from(await outputs[0].arrayBuffer());
+  const url = `data:text/javascript;base64,${script.toString("base64")}`;
+  const browser = await chromium.launch({
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+  });
+  try {
+    const page = await browser.newPage();
+    const result = await page.evaluate(async (url) => {
+      const { SharpGPU }: typeof import("../src") = await import(url);
+      const canvas = document.createElement("canvas");
+      canvas.width = 2;
+      canvas.height = 1;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#224488";
+      ctx.fillRect(0, 0, 2, 1);
+      const image = await SharpGPU.from(canvas.toDataURL());
+      const gl = image.renderer.gl;
+      const tiny = image.clone().resize({ width: 1 });
+      await tiny.toCanvas(canvas);
+      const width = gl.getParameter(gl.MAX_TEXTURE_SIZE) + 1;
+      let rejected = false;
+      try {
+        await image.resize({ width, height: 1 }).toCanvas(canvas);
+      } catch (error) {
+        rejected = error instanceof RangeError;
+      }
+      image.destroy();
+      const bitmap = await createImageBitmap(await tiny.toBlob("image/png"));
+      const result = {
+        rejected,
+        canvas: [canvas.width, canvas.height],
+        pixel: [...ctx.getImageData(0, 0, 1, 1).data],
+        png: [bitmap.width, bitmap.height],
+        error: gl.getError(),
+      };
+      bitmap.close();
+      tiny.destroy();
+      return result;
+    }, url);
+
+    expect(result).toEqual({
+      rejected: true,
+      canvas: [1, 1],
+      pixel: [34, 68, 136, 255],
+      png: [1, 1],
+      error: 0,
+    });
+  } finally {
+    await browser.close();
+  }
+}, 30_000);

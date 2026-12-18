@@ -1,4 +1,4 @@
-import { GLRenderer, GLTexture } from "./gl";
+import { GLFramebuffer, GLRenderer, GLTexture } from "./gl";
 import { clampVec3Min, toVec3, toVec4, Vec3, Vec4 } from "./utils/vector";
 
 import { COPY } from "./programs";
@@ -20,12 +20,30 @@ type SharpGPUParams = {
   operations?: BaseOperation[];
 };
 
+type SharedResource = {
+  resource: { dispose(): void };
+  users: number;
+};
+
 export class SharpGPU {
   renderer: GLRenderer;
   operations: BaseOperation[] = [];
+  private resources: SharedResource[] = [];
+  private destroyed = false;
+
+  private own<T extends SharedResource["resource"]>(resource: T) {
+    this.resources.push({ resource, users: 1 });
+    return resource;
+  }
+
+  private assertActive() {
+    if (this.destroyed) {
+      throw new Error("SharpGPU has been destroyed");
+    }
+  }
 
   constructor(params: SharpGPUParams = {}) {
-    this.renderer = params.renderer ?? new GLRenderer();
+    this.renderer = params.renderer ?? this.own(new GLRenderer());
     this.operations = params.operations ?? [];
   }
 
@@ -45,16 +63,24 @@ export class SharpGPU {
   }
 
   clone() {
-    return new SharpGPU({
+    this.assertActive();
+    const clone = new SharpGPU({
       renderer: this.renderer,
       operations: [...this.operations],
     });
+    for (const entry of this.resources) {
+      entry.users++;
+      clone.resources.push(entry);
+    }
+    return clone;
   }
 
   async loadImage(src: ImageSource) {
+    this.assertActive();
     const image = new Image();
     image.src = src;
     await image.decode();
+    this.assertActive();
 
     const size = { width: image.naturalWidth, height: image.naturalHeight };
     const texture = this.renderer.texture({
@@ -63,11 +89,12 @@ export class SharpGPU {
       flipY: true,
     });
 
-    return this.resize(size).copy(texture);
+    return this.resize(size).copy(this.own(texture));
   }
 
   // Operations
   addOperation(operation: BaseOperation) {
+    this.assertActive();
     this.operations.push(operation);
     return this;
   }
@@ -83,6 +110,7 @@ export class SharpGPU {
   }
 
   blur(radius: number) {
+    this.assertActive();
     if (radius > 0) {
       this.addOperation(new BlurOperation({ radius, direction: [1, 0] }));
       this.addOperation(new BlurOperation({ radius, direction: [0, 1] }));
@@ -136,8 +164,8 @@ export class SharpGPU {
   }
 
   lut(lut: LUTParams["lut"]) {
-    this.addOperation(new LUTOperation({ lut }));
-    return this;
+    this.assertActive();
+    return this.addOperation(this.own(new LUTOperation({ lut })));
   }
 
   color(color: Vec4) {
@@ -146,10 +174,7 @@ export class SharpGPU {
   }
 
   // Render
-  private render() {
-    let src = this.renderer.framebuffer();
-    let dst = this.renderer.framebuffer();
-
+  private draw(src: GLFramebuffer, dst: GLFramebuffer) {
     // Run operations
     for (const operation of this.operations) {
       operation.run({
@@ -157,6 +182,7 @@ export class SharpGPU {
         source: src.texture,
         target: dst,
       });
+      this.assertActive();
 
       // Swap buffers
       [src, dst] = [dst, src];
@@ -172,6 +198,11 @@ export class SharpGPU {
     this.renderer.program(COPY).draw({
       source: src.texture,
     });
+  }
+
+  private render() {
+    this.assertActive();
+    this.renderer.useRenderTargets((src, dst) => this.draw(src, dst));
   }
 
   async toCanvas(target: HTMLCanvasElement) {
@@ -207,6 +238,17 @@ export class SharpGPU {
   }
 
   destroy() {
-    this.renderer.dispose();
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    this.operations = [];
+    for (const entry of this.resources) {
+      entry.users--;
+      if (entry.users === 0) {
+        entry.resource.dispose();
+      }
+    }
+    this.resources = [];
   }
 }
