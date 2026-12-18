@@ -86,6 +86,8 @@ await image
 const blob = await image.blur(5).grayscale().toBlob("image/png");
 ```
 
+By default, `toBlob("image/jpeg")` now blends translucent pixels over black, so they may look darker than before. Opaque images are unchanged. Use PNG or WebP (where supported) to keep transparency.
+
 ### Available Operations
 
 ```typescript
@@ -138,6 +140,10 @@ bun run dev
 
 # Type checking
 bun run typecheck
+
+# Run the WebGL export tests (install Chromium once)
+bunx playwright install chromium --only-shell
+bun test
 
 # Run example
 cd example && bun install && bun run dev
